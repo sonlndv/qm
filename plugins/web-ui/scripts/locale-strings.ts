@@ -8,6 +8,20 @@ const SRC = join(import.meta.dirname, "..", "src");
 const CATALOG = join(SRC, "locale-vi.ts");
 const ATTRIBUTES = ["title", "aria-label", "placeholder", "alt"];
 const CODE_CHARACTERS = ["/", "_", "=", "<", ">", "{", "}", "\\", "#", "@", "|", "`"];
+const HARNESS_TERMS = [
+  "agent",
+  "bot",
+  "persona",
+  "skill",
+  "prompt",
+  "tool",
+  "cron",
+  "loop",
+  "swarm",
+  "memory",
+  "webhook",
+  "monitor",
+];
 
 const collapse = (text: string): string => text.split(/\s+/).join(" ").trim();
 
@@ -113,6 +127,25 @@ function merge(sources: string[]): void {
           console.error(`note: ${JSON.stringify(source)} is not in the web UI source`);
       }
     }
+  }
+  const untranslatedTerms = (source: string, value: string): string[] =>
+    HARNESS_TERMS.filter(
+      (term) => new RegExp(`\\b${term}s?\\b`, "i").test(source) && !value.toLowerCase().includes(term),
+    );
+  const renamed = Object.fromEntries(
+    (["phrases", "patterns"] as const).map((kind) => [
+      kind,
+      Object.fromEntries(
+        Object.entries(next[kind]).filter(([source, value]) => untranslatedTerms(source, value).length),
+      ),
+    ]),
+  );
+  const renamedCount = Object.keys(renamed.phrases).length + Object.keys(renamed.patterns).length;
+  if (renamedCount) {
+    console.log(JSON.stringify(renamed, null, 2));
+    problems.push(
+      `${renamedCount} translations rename a harness term (${HARNESS_TERMS.join(", ")}); keep it in English`,
+    );
   }
   if (problems.length) {
     console.error(problems.join("\n"));
