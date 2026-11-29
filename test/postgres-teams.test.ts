@@ -1,5 +1,6 @@
 import { beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
+import pg from "pg";
 import { createPostgresTeamStore } from "../src/teams/teams.ts";
 import { scopeId } from "../src/types.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
@@ -51,7 +52,6 @@ test("pg teams: removing a team removes its members and rooms", { skip }, async 
   await teams.apply(tenant, { id: "finance", remove: true }, "a");
   assert.deepEqual(await teams.list(tenant), []);
   assert.deepEqual(await teams.forTurn(tenant, room, ["ann@x.com"]), []);
-  const pg = (await import("pg")).default;
   const p = new pg.Pool({ connectionString: URL });
   const { rows } = await p.query(
     "SELECT (SELECT count(*) FROM team_members)::int + (SELECT count(*) FROM team_rooms)::int AS n",
@@ -66,4 +66,20 @@ test("pg teams: the feature flag gates every read", { skip }, async () => {
   assert.deepEqual(await off.list(tenant), []);
   assert.deepEqual(await off.forTurn(tenant, room, ["ann@x.com"]), []);
   assert.equal(await off.isMember(tenant, "ann@x.com", "finance"), false);
+});
+
+test("pg teams: a person listed as both member and admin becomes one admin", { skip }, async () => {
+  const teams = store();
+  await teams.apply(tenant, { id: "finance", addMembers: ["ann@x.com", "bob@x.com"], addAdmins: ["Ann@X.com"] }, "a");
+  assert.equal((await teams.list(tenant))[0]!.memberCount, 2);
+  const p = new pg.Pool({ connectionString: URL });
+  const { rows } = await p.query("SELECT principal_id, role FROM team_members ORDER BY principal_id");
+  await p.end();
+  assert.deepEqual(
+    rows.map((r) => [r.principal_id, r.role]),
+    [
+      ["ann@x.com", "admin"],
+      ["bob@x.com", "member"],
+    ],
+  );
 });
