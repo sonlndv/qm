@@ -24,6 +24,7 @@ import { sessionsState, setGroupByActivity, setWebOnly } from "./sessions";
 import { errMessage, swallowAs } from "../../chassis/src/errors";
 import { importTheme, isPalette, themeCss, themeTokens, type Palette } from "./theme-import";
 import { answerEmbedder, hasEmbedder, tellEmbedder } from "./embedder";
+import { LOCALES, setLocale, storedLocale } from "./locale";
 
 type ThemeChoice = "light" | "dark" | "system" | "custom";
 
@@ -231,6 +232,33 @@ function themeRow(): TemplateResult {
               : nothing
           }
         </div>
+      </div>
+    </div>
+  `;
+}
+
+function languageRow(): TemplateResult {
+  const current = storedLocale();
+  return html`
+    <div class="settings-row">
+      <div class="settings-row-copy">
+        <div class="settings-row-title">Language</div>
+        <div class="settings-row-note">Menus, buttons and labels. QM's replies are not affected.</div>
+      </div>
+      <div class="settings-choice" role="radiogroup" aria-label="Language">
+        ${LOCALES.map(
+          ({ value, label }) => html`
+            <button
+              class="settings-choice-option ${current === value ? "selected" : ""}"
+              type="button"
+              role="radio"
+              aria-checked=${current === value ? "true" : "false"}
+              @click=${() => current !== value && setLocale(value)}
+            >
+              <span>${label}</span>
+            </button>
+          `,
+        )}
       </div>
     </div>
   `;
@@ -639,7 +667,7 @@ function settingsNav(section: string): TemplateResult {
 function generalPane(): TemplateResult {
   return html`
     <div class="settings-general">
-      ${titledSection("Plan", aiAccountsRow())} ${titledSection("Appearance", themeRow())}
+      ${titledSection("Plan", aiAccountsRow())} ${titledSection("Appearance", html`${themeRow()} ${languageRow()}`)}
       ${titledSection("Chat", html`${openBehaviorRow()} ${pinPromptRow()} ${sendWhileWorkingRow()}`)}
       ${titledSection("Sidebar", html`${sidebarSurfaceRow()} ${sidebarGroupingRow()}`)}
       ${titledSection("Desktop", html`${notificationsSettingsRow()} ${desktopRow()}`)}
