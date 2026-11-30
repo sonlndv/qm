@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { format, resolveConfig } from "prettier";
 import ts from "typescript";
 import type { Catalog } from "../src/locale.ts";
 import { vi } from "../src/locale-vi.ts";
@@ -98,20 +99,18 @@ function collect(file: string, phrases: Set<string>, patterns: Set<string>): voi
 }
 
 function files(dir: string): string[] {
-  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
-    entry.isDirectory()
-      ? files(join(dir, entry.name))
-      : entry.name.endsWith(".ts") && !entry.name.startsWith("locale")
-        ? [join(dir, entry.name)]
-        : [],
-  );
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) return files(path);
+    return entry.name.endsWith(".ts") && !entry.name.startsWith("locale") ? [path] : [];
+  });
 }
 
 const phrases = new Set<string>();
 const patterns = new Set<string>();
 for (const file of files(SRC)) collect(file, phrases, patterns);
 
-function merge(sources: string[]): void {
+async function merge(sources: string[]): Promise<void> {
   const next: Catalog = { phrases: { ...vi.phrases }, patterns: { ...vi.patterns } };
   const problems: string[] = [];
   for (const file of sources) {
@@ -154,17 +153,15 @@ function merge(sources: string[]): void {
   const sorted = (entries: Record<string, string>): Record<string, string> =>
     Object.fromEntries(Object.entries(entries).sort(([a], [b]) => a.localeCompare(b)));
   const catalog = { phrases: sorted(next.phrases), patterns: sorted(next.patterns) };
-  writeFileSync(
-    CATALOG,
-    `import type { Catalog } from "./locale.ts";\n\nexport const vi: Catalog = ${JSON.stringify(catalog, null, 2)};\n`,
-  );
+  const source = `import type { Catalog } from "./locale.ts";\n\nexport const vi: Catalog = ${JSON.stringify(catalog)};\n`;
+  writeFileSync(CATALOG, await format(source, { ...(await resolveConfig(CATALOG)), filepath: CATALOG }));
   console.error(
     `wrote ${Object.keys(catalog.phrases).length} phrases and ${Object.keys(catalog.patterns).length} patterns`,
   );
 }
 
 const mergeAt = process.argv.indexOf("--merge");
-if (mergeAt >= 0) merge(process.argv.slice(mergeAt + 1));
+if (mergeAt >= 0) await merge(process.argv.slice(mergeAt + 1));
 else {
   const missing = {
     phrases: [...phrases].filter((p) => !Object.hasOwn(vi.phrases, p)).sort(),

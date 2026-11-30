@@ -9,6 +9,7 @@
   },
   "scripts": {
     "build": "vite build",
+    "locale": "node scripts/locale-strings.ts",
     "test": "node --test \"test/**/*.test.ts\"",
     "typecheck": "tsrs -p tsconfig.json --noEmit && tsrs -p tsconfig.test.json --noEmit"
   },
