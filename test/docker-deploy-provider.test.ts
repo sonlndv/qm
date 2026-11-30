@@ -44,6 +44,38 @@ test("Docker apps use isolated networks and remove them on destroy", async () =>
   assert.ok(calls.some((args) => args.join(" ") === `network rm ${firstName}-net`));
 });
 
+test("with core in a container, apps get their files copied in, durable data, and a core-reachable address", async () => {
+  const calls: string[] = [];
+  const dockerExec: DockerExec = async (args) => {
+    calls.push(args.join(" "));
+    return { code: args[1] === "inspect" ? 1 : 0, stdout: "", stderr: "" };
+  };
+  const store = createDeployStore(testDeployBackings());
+  const app = await store.create({
+    ownerScopeId: scopeId("personal", "U1"),
+    createdBy: "U1",
+    entrypoint: "node server.js",
+    snapshotDir: "/data/deployments/one",
+  });
+  const provider = createDockerDeployProvider({ dockerExec, coreContainer: "qm-core" });
+  const appName = `agent-deploy-${app.id.slice(0, 12)}`;
+
+  const endpoint = await provider.apply(app, app.versions[0]!);
+  await provider.destroy(app);
+
+  assert.deepEqual(endpoint, { host: appName, port: 8080 });
+  assert.equal(provider.profile.dataDir, "/data");
+  const create = calls.find((c) => c.startsWith("create "))!;
+  assert.ok(create.includes(`-v ${appName}-data:/data`) && create.includes("-e DATA_DIR=/data"));
+  assert.ok(!create.includes("/data/deployments/one") && !create.includes(" -p "));
+  assert.ok(calls.includes(`cp /data/deployments/one/. ${appName}:/app`));
+  assert.ok(calls.includes(`network connect ${appName}-net qm-core`));
+  assert.ok(
+    calls.indexOf(`network disconnect ${appName}-net qm-core`) < calls.indexOf(`network rm ${appName}-net`),
+  );
+  assert.ok(!calls.some((c) => c.startsWith("volume rm")));
+});
+
 test("a transient docker failure does not report the app missing", async () => {
   const dockerExec: DockerExec = async () => ({ code: 1, stdout: "", stderr: "daemon unavailable" });
   const store = createDeployStore(testDeployBackings());

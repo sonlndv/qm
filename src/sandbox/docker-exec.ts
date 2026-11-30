@@ -43,3 +43,10 @@ export async function dockerContainerNetworks(dexec: DockerExec, container: stri
     .find(([name]) => name === container);
   return row ? (row[1] ?? "").split(",").filter(Boolean) : null;
 }
+
+export async function connectDockerNetwork(dexec: DockerExec, net: string, container: string): Promise<void> {
+  const r = await dexec(["network", "connect", net, container]);
+  if (r.code !== 0 && !(await dockerContainerNetworks(dexec, container))?.includes(net)) {
+    throw new Error(`docker network connect ${net} ${container} failed: ${r.stderr.trim()}`);
+  }
+}

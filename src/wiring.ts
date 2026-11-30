@@ -1759,7 +1759,11 @@ export function buildApp(
   const buildDeployProvider: Record<Config["deployProvider"], () => DeployProvider> = {
     aws: buildAwsDeploy,
     render: buildRenderDeploy,
-    docker: () => createDockerDeployProvider({ onError: sandboxOnError }),
+    docker: () =>
+      createDockerDeployProvider({
+        onError: sandboxOnError,
+        ...(config.localSandbox.coreContainer ? { coreContainer: config.localSandbox.coreContainer } : {}),
+      }),
     fly: () =>
       createFlyDeployProvider({
         ...config.flyDeploy,
