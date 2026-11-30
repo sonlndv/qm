@@ -1,6 +1,7 @@
 import { MAX_NOTIFY_PAYLOAD_BYTES } from "../persistence/postgres-notify-bus.ts";
 import type { SessionStateBus, SessionStateEvent } from "../runs/session-state-bus.ts";
-import type { SessionStore } from "../sessions/session-store.ts";
+import type { EnqueueReplyPush, SessionStore } from "../sessions/session-store.ts";
+import type { Tenant } from "../tenants/context.ts";
 import type { FeatureFlagStore } from "../feature-flags.ts";
 import { scopeId } from "../types.ts";
 import { reportFailure } from "../util/errors.ts";
@@ -49,14 +50,15 @@ export async function webNotificationsOn(
 export function watchReplyNotices(deps: {
   bus: SessionStateBus;
   sessions: Pick<SessionStore, "claimReplyNotifications">;
+  enqueuePush?: EnqueueReplyPush | undefined;
   notifiable: () => Promise<readonly string[] | "everyone">;
 }): () => void {
-  const notify = async (event: SessionStateEvent): Promise<void> => {
-    if (!NOTIFYING_STATES.has(event.state) || !event.sessionId) return;
+  const notify = async (event: SessionStateEvent, tenant?: Tenant): Promise<void> => {
+    if (!tenant || !NOTIFYING_STATES.has(event.state) || !event.sessionId) return;
     const people = await deps.notifiable();
     if (people !== "everyone" && !people.length) return;
     const sessionId = event.sessionId;
-    const claims = await deps.sessions.claimReplyNotifications(sessionId, people);
+    const claims = await deps.sessions.claimReplyNotifications(tenant, sessionId, people, deps.enqueuePush);
     for (const claim of claims) {
       const notice = replyNotice(sessionId, claim.title, claim.text);
       deps.bus.emit({
@@ -69,8 +71,8 @@ export function watchReplyNotices(deps: {
       });
     }
   };
-  return deps.bus.subscribe((event) =>
-    notify(event).catch((error: unknown) =>
+  return deps.bus.subscribe((event, tenant) =>
+    notify(event, tenant).catch((error: unknown) =>
       reportFailure("notifications: claim reply notices", error, `session=${event.sessionId ?? event.threadRef}`),
     ),
   );

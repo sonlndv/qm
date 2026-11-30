@@ -2501,6 +2501,7 @@ export function buildApp(
   watchReplyNotices({
     bus: sessionStateBus,
     sessions,
+    enqueuePush: webPush?.enqueue,
     notifiable: () => enabledPeople(featureFlags, "web_notifications"),
   });
   let lastSignalPrune = 0;
@@ -2578,7 +2579,7 @@ export function buildApp(
           held: genericChatTurns.held,
         })
       : null;
-  const webPushSweeper = webPush && createSweeper(webPush.drain, 5_000, { label: "web push", immediate: true });
+  let pushWorker: Promise<void> | undefined;
   const webTranscriptSweeper = createSweeper(() => deliveries.transcribeUndelivered("web"), 5_000, {
     label: "web transcripts",
   });
@@ -3021,7 +3022,7 @@ export function buildApp(
       runResultSweeper.start();
       approvalDeliverySweeper.start();
       webTranscriptSweeper.start();
-      webPushSweeper?.start();
+      pushWorker = webPush?.work().catch(reportFailureAs("web push: start workers", undefined));
       genericChatDelivery?.start();
     };
     if (backgroundStopping)
@@ -3060,7 +3061,7 @@ export function buildApp(
       runResultSweeper.stop(),
       approvalDeliverySweeper.stop(),
       webTranscriptSweeper.stop(),
-      webPushSweeper?.stop(),
+      pushWorker?.then(() => webPush?.stopWork()),
       genericChatDelivery?.stop(),
       preemptionSweeper.stop(),
       worker.stopClaims(),
@@ -3130,6 +3131,7 @@ export function buildApp(
           layerChanges.close?.(),
         ].map((closing) => closing?.catch(reportFailureAs("shutdown: close event stores", undefined))),
       );
+      await webPush?.close();
       await agent.close?.();
       await semanticMemory.close();
       await flyTunnel?.stop();

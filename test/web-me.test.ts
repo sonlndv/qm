@@ -4,7 +4,10 @@ import { randomBytes, randomUUID, createECDH } from "node:crypto";
 import { createPgPool } from "../src/persistence/pg-pool.ts";
 import { createWebPush } from "../src/notifications/web-push.ts";
 import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
-import { testTenant } from "./support/test-tenant.ts";
+import { installCronQueue } from "../src/cron/job-queue.ts";
+import { grantAppRole } from "../src/persistence/app-role-grants.ts";
+import { settle } from "./support/settle.ts";
+import { APP_ROLE, ownerUrl, testTenant } from "./support/test-tenant.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
@@ -182,20 +185,24 @@ test("a restarted core sends pending replies only to the signed-in person and re
   let peak = 0;
   const errors = t.mock.method(console, "error", () => {});
   const push = createWebPush(pool, key, "https://qm.test");
-  const restart = () =>
-    createWebPush(pool, key, "https://qm.test", async (url, request) => {
-      assert.equal(new Headers(request?.headers).get("content-encoding"), "aes128gcm");
-      assert.ok(request?.body instanceof Uint8Array && request.body.byteLength <= 4096);
-      calls.push(String(url));
-      if (calls.length === 1) return new Response(null, { status: 503, headers: { "retry-after": "0" } });
-      if (calls.length === 2) return new Response(null, { status: 201 });
-      if (calls.length === 3) return new Response(`  BadJwtToken ${url}  `, { status: 403 });
-      peak = Math.max(peak, ++active);
-      await delay(100);
-      active--;
-      return new Response(null, { status: String(url).endsWith("missing") ? 404 : 410 });
-    });
+  const worker = createWebPush(pool, key, "https://qm.test", async (url, request) => {
+    assert.equal(new Headers(request?.headers).get("content-encoding"), "aes128gcm");
+    assert.ok(Number(new Headers(request?.headers).get("ttl")) > 0);
+    assert.ok(request?.body instanceof Uint8Array && request.body.byteLength <= 4096);
+    calls.push(String(url));
+    if (calls.length === 1) return new Response(null, { status: 503, headers: { "retry-after": "0" } });
+    if (calls.length === 2) return new Response(null, { status: 201 });
+    if (calls.length === 3) return new Response(`  BadJwtToken ${url}  `, { status: 403 });
+    peak = Math.max(peak, ++active);
+    await delay(100);
+    active--;
+    return new Response(null, { status: String(url).endsWith("missing") ? 404 : 410 });
+  });
+  const owner = createPgPool(ownerUrl(config.databaseUrl!).toString());
   try {
+    await installCronQueue(ownerUrl(config.databaseUrl!).toString());
+    await grantAppRole(owner.q, APP_ROLE, "pgboss");
+    await push.open();
     const at = await serve({ webPush: push });
     const person = "push@example.com";
     const headers = {
@@ -243,33 +250,42 @@ test("a restarted core sends pending replies only to the signed-in person and re
         { kind: "AgentMessage", text: "é".repeat(4000) },
       );
     await reply();
-    await sessions.claimReplyNotifications(session.id, ["other"]);
-    await restart().drain();
-    assert.deepEqual(calls, []);
-    await sessions.claimReplyNotifications(session.id, [person]);
-    assert.deepEqual(await sessions.claimReplyNotifications(session.id, [person]), []);
-    await restart().drain();
-    await restart().drain();
-    await restart().drain();
+    await sessions.claimReplyNotifications(testTenant, session.id, ["other"], push.enqueue);
+    const claim = () => sessions.claimReplyNotifications(testTenant, session.id, [person], push.enqueue);
+    await assert.rejects(
+      sessions.claimReplyNotifications(testTenant, session.id, [person], async (client, claims) => {
+        await push.enqueue(client, claims);
+        throw new Error("roll back push jobs");
+      }),
+      { message: "roll back push jobs" },
+    );
+    await claim();
+    assert.deepEqual(await claim(), []);
+    await reply();
+    await claim();
+    await worker.open();
+    await worker.work();
+    await settle(async () => calls.length === 2);
     assert.deepEqual(calls, [endpoint, endpoint]);
     await reply();
-    await sessions.claimReplyNotifications(session.id, [person]);
-    await restart().drain();
+    await claim();
+    await settle(async () => errors.mock.calls.some((c) => String(c.arguments[0]).includes("BadJwtToken")));
     const error = String(errors.mock.calls.at(-1)?.arguments[0]);
     assert.ok(error.includes("https://push.example.com responded with HTTP 403 BadJwtToken [redacted]"), error);
     assert.ok(!error.includes("/device"));
     const missing = "https://push.example.com/missing";
     await push.save(testTenant, person, { endpoint: missing, keys });
-    const worker = restart();
-    for (let i = 0; i < 2; i++) {
-      await reply();
-      await sessions.claimReplyNotifications(session.id, [person]);
-      await Promise.all([worker.drain(), worker.drain()]);
-    }
+    await reply();
+    await claim();
+    await settle(
+      async () =>
+        !(await push.registered(testTenant, person, endpoint)) && !(await push.registered(testTenant, person, missing)),
+    );
     assert.deepEqual(await status(), { subscribed: false });
-    assert.equal(peak, 1);
+    assert.equal(peak, 2);
     assert.deepEqual(calls.sort(), [endpoint, endpoint, endpoint, endpoint, missing]);
   } finally {
-    await pool.close();
+    await Promise.all([push.close(), worker.close()]);
+    await Promise.all([pool.close(), owner.close()]);
   }
 });

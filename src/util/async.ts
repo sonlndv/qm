@@ -111,14 +111,19 @@ export function jitteredBackoffMs(attempt: number, opts: BackoffOptions = {}): n
   return Math.round(ceiling * (0.5 + Math.random() / 2));
 }
 
-export function retryAfterMs(headers: Headers, now = Date.now()): number | undefined {
+export function providerRetryAfterMs(headers: Headers, now = Date.now()): number | undefined {
   const raw = headers.get("retry-after")?.trim();
   if (!raw) return undefined;
   const seconds = Number(raw);
-  if (Number.isFinite(seconds)) return seconds < 0 ? undefined : Math.min(seconds * 1000, RETRY_AFTER_CAP_MS);
+  if (Number.isFinite(seconds)) return seconds < 0 ? undefined : seconds * 1000;
   const at = Date.parse(raw);
   if (Number.isNaN(at)) return undefined;
-  return Math.min(Math.max(0, at - now), RETRY_AFTER_CAP_MS);
+  return Math.max(0, at - now);
+}
+
+export function retryAfterMs(headers: Headers, now = Date.now()): number | undefined {
+  const ms = providerRetryAfterMs(headers, now);
+  return ms === undefined ? undefined : Math.min(ms, RETRY_AFTER_CAP_MS);
 }
 
 type RetryClass = "idempotent" | "refused";

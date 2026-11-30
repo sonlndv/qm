@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { PoolClient } from "../persistence/pg-pool.ts";
 import type { TenantLookup } from "../tenants/lookup.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { ScopeId, Session, SessionType, SpawnMeta } from "../types.ts";
@@ -511,10 +512,19 @@ export interface SessionStore {
 
   participantsOf(sessionId: string): Promise<string[]>;
 
-  claimReplyNotifications(sessionId: string, people: readonly string[] | "everyone"): Promise<ReplyNotificationClaim[]>;
+  claimReplyNotifications(
+    tenant: Tenant,
+    sessionId: string,
+    people: readonly string[] | "everyone",
+    enqueuePush?: EnqueueReplyPush,
+  ): Promise<ReplyNotificationClaim[]>;
 }
 
+export type EnqueueReplyPush = (client: PoolClient, claims: ReplyNotificationClaim[]) => Promise<void>;
+
 export interface ReplyNotificationClaim {
+  sessionId: string;
+  seq: string;
   principalId: string;
   title: string | null;
   text: string;

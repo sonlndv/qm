@@ -64,6 +64,7 @@ export async function startQm(
       if (!cronQueueMisconfigured(error)) throw error;
       console.error(`[scheduler] misconfiguration: could not install the cron job queue: ${errMessage(error)}`);
     });
+  await built.webPush?.open();
   const tenant = await bindBootTenant(() => readBootTenant(config.databaseUrl!));
   const slackConfig = slackPluginConfigFromEnv(env);
   let slackEnvironmentState: "absent" | "configured" | "partial" =

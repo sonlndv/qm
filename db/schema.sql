@@ -1273,12 +1273,6 @@ CREATE FUNCTION public.claim_webui_model_configs_tenants() RETURNS TABLE(tenant_
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'webui_model_configs'::text FROM webui_model_configs WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
-CREATE FUNCTION public.due_web_push_tenants() RETURNS TABLE(tenant_id uuid, id text)
-    LANGUAGE sql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$ SELECT DISTINCT p.tenant_id, ''::text FROM web_push_outbox p
-       WHERE p.due_at <= now() AND p.tenant_id IN (SELECT qm_serving_tenants()) $$;
-
 CREATE FUNCTION public.expire_deliveries(bigint) RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -3390,25 +3384,14 @@ CREATE TABLE public.users (
     CONSTRAINT users_source_check CHECK ((source = ANY (ARRAY['turn'::text, 'invite'::text, 'admin'::text])))
 );
 
-CREATE TABLE public.web_push_outbox (
-    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
-    id uuid DEFAULT gen_random_uuid() NOT NULL,
-    endpoint text NOT NULL,
-    person text NOT NULL,
-    session_id text NOT NULL,
-    seq bigint NOT NULL,
-    title text,
-    attempts integer DEFAULT 0 NOT NULL,
-    due_at timestamp with time zone DEFAULT now() NOT NULL
-);
-
 CREATE TABLE public.web_push_subscriptions (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     endpoint text NOT NULL,
     person text NOT NULL,
     p256dh text NOT NULL,
     auth text NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL
 );
 
 CREATE TABLE public.web_ui_state (
@@ -3959,11 +3942,11 @@ ALTER TABLE ONLY public.users
 ALTER TABLE ONLY public.users
     ADD CONSTRAINT users_primary_alias_key UNIQUE (tenant_id, primary_alias);
 
-ALTER TABLE ONLY public.web_push_outbox
-    ADD CONSTRAINT web_push_outbox_pkey PRIMARY KEY (tenant_id, id);
+ALTER TABLE ONLY public.web_push_subscriptions
+    ADD CONSTRAINT web_push_subscriptions_pkey PRIMARY KEY (tenant_id, id);
 
 ALTER TABLE ONLY public.web_push_subscriptions
-    ADD CONSTRAINT web_push_subscriptions_pkey PRIMARY KEY (tenant_id, endpoint);
+    ADD CONSTRAINT web_push_subscriptions_tenant_id_endpoint_key UNIQUE (tenant_id, endpoint);
 
 ALTER TABLE ONLY public.web_ui_state
     ADD CONSTRAINT web_ui_state_pkey PRIMARY KEY (tenant_id, id);
@@ -4268,8 +4251,6 @@ CREATE INDEX team_rooms_scope ON public.team_rooms USING btree (scope_id);
 CREATE UNIQUE INDEX tenants_app_handle ON public.tenants USING btree (public.qm_tenant_handle(settings));
 
 CREATE UNIQUE INDEX tenants_partner_chat_account ON public.tenants USING btree (((settings ->> 'partnerChatAccount'::text)));
-
-CREATE INDEX web_push_outbox_due ON public.web_push_outbox USING btree (due_at, tenant_id);
 
 CREATE INDEX web_push_subscriptions_person ON public.web_push_subscriptions USING btree (tenant_id, person);
 
@@ -4841,12 +4822,6 @@ ALTER TABLE ONLY public.users
 
 ALTER TABLE ONLY public.users
     ADD CONSTRAINT users_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
-
-ALTER TABLE ONLY public.web_push_outbox
-    ADD CONSTRAINT web_push_outbox_tenant_id_endpoint_fkey FOREIGN KEY (tenant_id, endpoint) REFERENCES public.web_push_subscriptions(tenant_id, endpoint) ON DELETE CASCADE;
-
-ALTER TABLE ONLY public.web_push_outbox
-    ADD CONSTRAINT web_push_outbox_tenant_id_session_id_seq_fkey FOREIGN KEY (tenant_id, session_id, seq) REFERENCES public.items(tenant_id, session_id, seq) ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.web_push_subscriptions
     ADD CONSTRAINT web_push_subscriptions_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
@@ -5453,8 +5428,6 @@ CREATE POLICY tenant_isolation ON public.user_links USING ((tenant_id = public.q
 
 CREATE POLICY tenant_isolation ON public.users USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
-CREATE POLICY tenant_isolation ON public.web_push_outbox USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
-
 CREATE POLICY tenant_isolation ON public.web_push_subscriptions USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.web_ui_state USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -5470,8 +5443,6 @@ ALTER TABLE public.tenants ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.user_links ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
-
-ALTER TABLE public.web_push_outbox ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.web_push_subscriptions ENABLE ROW LEVEL SECURITY;
 
@@ -5495,3 +5466,4 @@ INSERT INTO public.tenants DEFAULT VALUES;
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0001-mark-earlier-links', 'a6a108bdf7d224393a5fa175ff5416e14e22303e3d76503d8559ac96f145425f');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0002-web-push-subscriptions', 'fdbdaff10e7b90463abb8173044adee1769c79ea32f14a28e1627aa107d4952a');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0003-web-push-outbox', '2b4a85283097dd969dfa0d36e129beb98ac10e42bd59468efcfbdff6cc0fa125');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0004-queue-web-push-with-pg-boss', 'e25256414049f013f0fd976783982415129629bf5cc2f6f25b6028a8079f8462');
