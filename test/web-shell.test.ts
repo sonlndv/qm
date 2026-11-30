@@ -149,14 +149,31 @@ test("each live release serves distinct worker bytes that browsers revalidate", 
   assert.notDeepEqual(initial.body, updated.body);
 });
 
-test("only app pages get the offline shell", async () => {
+async function offlineWorker(match: () => Promise<string>, networkError: Error) {
   const listeners = new EventTarget();
   runInNewContext((await raw("/sw.js")).body.toString(), {
     URL,
     self: Object.assign(listeners, { location: new URL(frontBase) }),
-    fetch: () => Promise.reject(new TypeError("offline")),
-    caches: { match: async () => "cached shell" },
+    fetch: () => Promise.reject(networkError),
+    caches: { match },
+    AggregateError,
   });
+  return (path: string) => {
+    let response: Promise<string> | undefined;
+    listeners.dispatchEvent(
+      Object.assign(new Event("fetch"), {
+        request: { url: frontBase + path, method: "GET", mode: "navigate", headers: new Headers() },
+        respondWith(result: Promise<string>) {
+          response = result;
+        },
+      }),
+    );
+    return response;
+  };
+}
+
+test("only app pages get the offline shell", async () => {
+  const navigate = await offlineWorker(async () => "cached shell", new TypeError("offline"));
   const pages = ["/s/thread", "/personas/ada", "/settings/users"];
   const other = [
     "/healthz",
@@ -172,18 +189,19 @@ test("only app pages get the offline shell", async () => {
   ];
   for (const path of [...pages, ...other]) {
     const isPage = pages.includes(path);
-    let response: Promise<string> | undefined;
-    listeners.dispatchEvent(
-      Object.assign(new Event("fetch"), {
-        request: { url: frontBase + path, method: "GET", mode: "navigate", headers: new Headers() },
-        respondWith(result: Promise<string>) {
-          response = result;
-        },
-      }),
-    );
-    assert.equal(await response, isPage ? "cached shell" : undefined, path);
+    assert.equal(await navigate(path), isPage ? "cached shell" : undefined, path);
     assert.equal((await raw(path)).headers["x-qm-release"], isPage ? "release-a1" : undefined, path);
   }
+});
+
+test("offline navigation preserves both the network and cache failures", async () => {
+  const network = new Error("offline");
+  const cache = new Error("cache unavailable");
+  const navigate = await offlineWorker(() => Promise.reject(cache), network);
+  await assert.rejects(
+    navigate("/")!,
+    (e) => e instanceof AggregateError && e.errors[0] === network && e.errors[1] === cache,
+  );
 });
 
 test("the app-edit page may be framed by its own app's subdomain only", async () => {

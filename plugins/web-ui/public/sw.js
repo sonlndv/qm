@@ -35,7 +35,9 @@ async function navigate(request) {
   try {
     return await fetch(request);
   } catch (error) {
-    const shell = await caches.match("/", { cacheName });
+    const shell = await caches.match("/", { cacheName }).catch((cacheError) => {
+      throw new AggregateError([error, cacheError], "Navigation and offline shell lookup both failed");
+    });
     if (shell) return shell;
     throw error;
   }
