@@ -1,3 +1,4 @@
+import { JSDOM } from "jsdom";
 import { defineConfig, type Plugin } from "vite";
 import { fileURLToPath } from "node:url";
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -50,6 +51,21 @@ export function precompressStaticAssets(): Plugin {
   };
 }
 
+function precacheShellAssets(): Plugin {
+  return {
+    name: "qm-precache-shell-assets",
+    apply: "build",
+    writeBundle({ dir }) {
+      const shell = JSDOM.fragment(readFileSync(join(dir!, "index.html"), "utf8"));
+      const assets = [...shell.querySelectorAll('script[src], link[rel="stylesheet"], link[rel="modulepreload"]')]
+        .map((el) => el.getAttribute("src") ?? el.getAttribute("href"))
+        .filter((url) => url?.startsWith("/assets/"));
+      const worker = join(dir!, "sw.js");
+      writeFileSync(worker, readFileSync(worker, "utf8").replace('["__QM_ASSETS__"]', JSON.stringify(assets)));
+    },
+  };
+}
+
 function emojiTablePlugin(): Plugin {
   return {
     name: "qm-emoji-table",
@@ -62,7 +78,7 @@ function emojiTablePlugin(): Plugin {
 
 export default defineConfig({
   base: process.env.WEB_UI_BASE ?? "/",
-  plugins: [emojiTablePlugin(), precompressStaticAssets()],
+  plugins: [emojiTablePlugin(), precacheShellAssets(), precompressStaticAssets()],
   resolve: {
     alias: [
       { find: /^katex$/, replacement: here("src/lazy-katex.ts") },

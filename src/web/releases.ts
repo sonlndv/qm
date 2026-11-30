@@ -204,16 +204,16 @@ export function createWebReleaseReader(
     return release;
   }
 
-  async function releaseFile(name: string): Promise<{ release: string; body: Buffer | null }> {
-    const release = await live();
+  async function releaseFile(name: string, id?: string): Promise<{ release: string; body: Buffer | null }> {
+    const release = id ?? (await live());
     const key = releaseKey(release, name);
     return { release, body: (await files.fetch(key, { context: key }))?.body ?? null };
   }
 
   return {
     live,
-    async document(name) {
-      const { release, body } = await releaseFile(name);
+    async document(name, id) {
+      const { release, body } = await releaseFile(name, id);
       if (!body) throw new Error(`web UI release ${release} has no ${name} in ${store.describe()}`);
       return body.toString("utf8");
     },

@@ -24,7 +24,7 @@ import {
 
 export interface WebReleases {
   live(): Promise<string>;
-  document(name: string): Promise<string>;
+  document(name: string, release?: string): Promise<string>;
   file(path: string, gzip: boolean): Promise<{ body: Readable; gzip: boolean } | null>;
 }
 
@@ -164,18 +164,34 @@ export function createWebShell(
     let release: string;
     try {
       release = await releases.live();
-      html = await releases.document("index.html");
+      html = await releases.document("index.html", release);
     } catch (error) {
       return unavailable(res, "index.html", error);
     }
     const { "x-frame-options": framing, ...headers } = security(
-      { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" },
+      { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache", "x-qm-release": release },
       policy,
     );
     if (policy === csp) headers["x-frame-options"] = framing!;
     else res.removeHeader("x-frame-options");
     const stamped = html.replace("</head>", () => `<meta name="qm-release" content="${escapeHtml(release)}" /></head>`);
     sendBuffered(res, 200, headers, await branded(stamped));
+  }
+
+  async function serviceWorker(res: ServerResponse): Promise<void> {
+    try {
+      const release = await releases.live();
+      const template = await releases.document("sw.js", release);
+      const headers = security({ "content-type": CONTENT_TYPES[".js"]!, "cache-control": "no-cache" });
+      sendBuffered(
+        res,
+        200,
+        headers,
+        template.replace('"__QM_RELEASE__"', () => JSON.stringify(release)),
+      );
+    } catch (error) {
+      unavailable(res, "sw.js", error);
+    }
   }
 
   async function serveStatic(res: ServerResponse, urlPath: string): Promise<void> {
@@ -239,6 +255,7 @@ export function createWebShell(
       const path = url.pathname;
       if (req.method !== "GET" || path.startsWith("/api/")) return json(res, 404, { error: "not found" });
       if (path === "/manifest.webmanifest") return manifest(res);
+      if (path === "/sw.js") return serviceWorker(res);
       const slug = (url.searchParams.get("slug") ?? "").toLowerCase();
       if ((path === "/app-edit" || path === "/app-share") && appsDomain && /^[a-z0-9-]{1,63}$/.test(slug))
         return document(res, spaCsp(env, `'self' ${slug}.${appsDomain}`));

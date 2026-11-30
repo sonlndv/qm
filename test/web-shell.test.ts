@@ -2,6 +2,7 @@ import "./support/auto-fake-sprites.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { createServer as createHttpServer, request } from "node:http";
+import { readFileSync } from "node:fs";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { Readable } from "node:stream";
 import type { AddressInfo } from "node:net";
@@ -38,6 +39,7 @@ const release = releaseFiles({
   "index.html":
     '<!doctype html><html><head><meta name="brand-self-label" content="Agent" /></head><body></body></html>',
   "shared.html": '<html><body><script id="shared-transcript" type="application/json">\n null\n</script></body></html>',
+  "sw.js": readFileSync(new URL("../plugins/web-ui/public/sw.js", import.meta.url)),
   "assets/app-Aa1.js": asset,
   "assets/app-Aa1.js.gz": gzipSync(Buffer.from(asset)),
 });
@@ -99,7 +101,10 @@ test("the app document carries the org's branding, the security headers and a CS
     assert.match(csp, /connect-src 'self' https:\/\/events\.example\.com https:\/\/errors\.example\.com/);
     assert.match(csp, /frame-ancestors 'self';/);
   }
-  const manifest = JSON.parse((await raw("/manifest.webmanifest")).body.toString()) as { name: string; icons: unknown[] };
+  const manifest = JSON.parse((await raw("/manifest.webmanifest")).body.toString()) as {
+    name: string;
+    icons: unknown[];
+  };
   assert.equal(manifest.name, "QM");
   assert.deepEqual(manifest.icons, [
     { src: "/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
@@ -115,6 +120,19 @@ test("the app document and signed-in API responses name the live web UI release"
   assert.equal(anonymous.headers.get("x-qm-release"), null);
   const signedIn = await fetch(`${coreBase}/api/contexts`, { headers: { cookie: browserSessionCookie("alice") } });
   assert.equal(signedIn.headers.get("x-qm-release"), "release-a1");
+});
+
+test("each live release serves distinct worker bytes that browsers revalidate", async (t) => {
+  const initial = await raw("/sw.js");
+  assert.equal(initial.status, 200);
+  assert.equal(initial.headers["cache-control"], "no-cache");
+  assert.equal(initial.headers["content-type"], "text/javascript; charset=utf-8");
+  t.mock.method(release, "live", async () => "release-b2");
+  const updated = await raw("/sw.js");
+  assert.equal(updated.status, 200);
+  assert.ok(initial.body.includes("release-a1"));
+  assert.ok(updated.body.includes("release-b2"));
+  assert.notDeepEqual(initial.body, updated.body);
 });
 
 test("the app-edit page may be framed by its own app's subdomain only", async () => {
