@@ -1,3 +1,4 @@
+import "./locale";
 import "dockview-core/dist/styles/dockview.css";
 import "./model-picker.css";
 import "./tooltip.css";
