@@ -37,14 +37,17 @@ function releaseFiles(files: Record<string, string | Buffer>): WebReleases {
 
 const asset = `export const filler = ${JSON.stringify("x".repeat(50)).repeat(200)};\n`;
 const release = releaseFiles({
-  "index.html":
-    '<!doctype html><html><head><meta name="brand-self-label" content="Agent" /></head><body></body></html>',
+  "index.html": readFileSync(new URL("../plugins/web-ui/index.html", import.meta.url), "utf8").replaceAll(
+    "%BASE_URL%",
+    "/",
+  ),
   "shared.html": '<html><body><script id="shared-transcript" type="application/json">\n null\n</script></body></html>',
   "sw.js": readFileSync(new URL("../plugins/web-ui/public/sw.js", import.meta.url)),
   "assets/app-Aa1.js": asset,
   "assets/app-Aa1.js.gz": gzipSync(Buffer.from(asset)),
 });
 const env = {
+  PORTAL_FAVICON_SVG: "",
   AUTH_BROKER_UPSTREAM: "https://broker.test",
   AUTH_BROKER_PREFIX: "/settings/idp",
   WEB_UI_ANALYTICS: JSON.stringify({ module: "https://cdn.example.com/a.js", connect: ["https://events.example.com"] }),
@@ -90,13 +93,14 @@ function raw(path: string, headers: Record<string, string> = {}) {
 }
 
 test("the app document carries the org's branding, the security headers and a CSP admitting configured origins", async () => {
-  await built.config.setBranding(orgScope() as ScopeId, { accent: "#f0652f", mark: "Y", selfLabel: "QM" });
+  await built.config.setBranding(orgScope() as ScopeId, { accent: "#f0652f", mark: "Y", selfLabel: "Workshop" });
   for (const path of ["/", "/settings/keychain", "/index.html"]) {
     const page = await raw(path);
     assert.equal(page.status, 200, path);
     const html = page.body.toString();
+    assert.ok(html.includes('rel="apple-touch-icon" href="/icon-180.png"'));
     assert.match(html, /--brand-accent:#f0652f/);
-    assert.match(html, /<meta name="brand-self-label" content="QM"\s*\/?>/);
+    assert.ok(html.includes('<meta name="brand-self-label" content="Workshop"'));
     assert.equal(page.headers["x-frame-options"], "SAMEORIGIN");
     assert.equal(page.headers["cache-control"], "no-cache");
     const csp = String(page.headers["content-security-policy"]);
@@ -108,12 +112,19 @@ test("the app document carries the org's branding, the security headers and a CS
     name: string;
     icons: unknown[];
   };
-  assert.equal(manifest.name, "QM");
+  assert.equal(manifest.name, "Workshop");
   assert.deepEqual(manifest.icons, [
     { src: "/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
     { src: "/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
     { src: "/icon-maskable-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
   ]);
+});
+
+test("the Apple home screen and manifest use the org icon", async (t) => {
+  t.mock.property(env, "PORTAL_FAVICON_SVG", '<svg xmlns="http://www.w3.org/2000/svg"/>');
+  const manifest = JSON.parse((await raw("/manifest.webmanifest")).body.toString());
+  assert.equal(manifest.icons[0].src, "/favicon.svg");
+  assert.ok((await raw("/")).body.toString().includes('rel="apple-touch-icon" href="/favicon.svg"'));
 });
 
 test("the app document and signed-in API responses name the live web UI release", async () => {

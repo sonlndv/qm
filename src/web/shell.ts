@@ -37,6 +37,8 @@ export interface WebShell {
 
 const BUNDLED_WEB_UI = fileURLToPath(new URL("../../plugins/web-ui/dist-web", import.meta.url));
 
+const ORG_ICON = "/favicon.svg";
+
 const CONTENT_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -167,6 +169,7 @@ export function createWebShell(
     try {
       release = await releases.live();
       html = await releases.document("index.html", release);
+      if (env.PORTAL_FAVICON_SVG) html = html.replace('href="/icon-180.png"', `href="${ORG_ICON}"`);
     } catch (error) {
       return unavailable(res, "index.html", error);
     }
@@ -243,7 +246,7 @@ export function createWebShell(
       theme_color: "#ffffff",
       shortcuts: [{ name: "New chat", url: "/new?q=" }],
       icons: env.PORTAL_FAVICON_SVG
-        ? [{ src: "/favicon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" }]
+        ? [{ src: ORG_ICON, sizes: "any", type: "image/svg+xml", purpose: "any" }]
         : [
             { src: "/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
             { src: "/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
