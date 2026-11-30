@@ -17,3 +17,24 @@ export const APP_HANDLE_CHARS = `${APP_HANDLE_MIN}–${APP_HANDLE_MAX} lowercase
 export function isAppHandleShape(handle: string): boolean {
   return handle.length >= APP_HANDLE_MIN && handle.length <= APP_HANDLE_MAX && LABEL_CHARS.test(handle);
 }
+
+function hostOfUrl(url: string | undefined): string {
+  try {
+    return url ? new URL(url).hostname.toLowerCase() : "";
+  } catch {
+    return "";
+  }
+}
+
+export function appsDomainLabel(
+  host: string | undefined,
+  appsDomain: string | undefined,
+  publicWebUrl: string | undefined,
+): string | null {
+  if (!appsDomain) return null;
+  const requestHost = (host ?? "").toLowerCase().split(":")[0]!;
+  const apps = appsDomain.toLowerCase();
+  if (requestHost === hostOfUrl(publicWebUrl)) return null;
+  if (requestHost === apps) return "";
+  return requestHost.endsWith(`.${apps}`) ? requestHost.slice(0, -apps.length - 1) : null;
+}

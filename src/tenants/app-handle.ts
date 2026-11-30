@@ -1,5 +1,10 @@
 import { z } from "zod";
-import { APP_HANDLE_CHARS, DNS_LABEL_MAX, isAppHandleShape } from "../../plugins/chassis/src/dns-label.ts";
+import {
+  APP_HANDLE_CHARS,
+  DNS_LABEL_MAX,
+  appsDomainLabel,
+  isAppHandleShape,
+} from "../../plugins/chassis/src/dns-label.ts";
 
 const RESERVED_APP_HANDLES = ["auth", "slack", "mt", "www", "api", "docs", "apps", "admin"] as const;
 
@@ -34,9 +39,5 @@ export function labelOfAppHost(
   host: string | undefined,
   gate: { deployAppsDomain?: string; publicWebUrl?: string },
 ): string | undefined {
-  if (!gate.deployAppsDomain) return undefined;
-  const bare = (host ?? "").split(":")[0]!.toLowerCase();
-  if (gate.publicWebUrl && bare === new URL(gate.publicWebUrl).hostname.toLowerCase()) return undefined;
-  const suffix = `.${gate.deployAppsDomain.toLowerCase()}`;
-  return bare.endsWith(suffix) ? bare.slice(0, -suffix.length) : undefined;
+  return appsDomainLabel(host, gate.deployAppsDomain, gate.publicWebUrl) || undefined;
 }

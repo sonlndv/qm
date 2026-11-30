@@ -7,7 +7,7 @@ import {
 } from "./desktop-login.ts";
 import { createSurfaceConfigs } from "./surface-config.ts";
 import { INVITE_LOGIN_SCRIPT, INVITE_LOGIN_SCRIPT_HASH } from "./invite-login.ts";
-import { isDnsLabel } from "../../chassis/src/dns-label.ts";
+import { appsDomainLabel, isDnsLabel } from "../../chassis/src/dns-label.ts";
 import { reportBackendError, withRequestContext } from "../../chassis/src/error-reporting.ts";
 import "./instrument.ts";
 import { provisionTrustedAdmin, selfServeWorkspace } from "./trusted-admin.ts";
@@ -717,20 +717,11 @@ const server = createServer((req, res) => {
   });
 });
 
-function appLabelOf(host: string | undefined): string | null {
-  if (!APPS_DOMAIN) return null;
-  const requestHost = (host ?? "").toLowerCase().split(":")[0]!;
-  const apps = APPS_DOMAIN.toLowerCase();
-  if (requestHost === hostOf(PUBLIC_URL)) return null;
-  if (requestHost === apps) return "";
-  return requestHost.endsWith(`.${apps}`) ? requestHost.slice(0, -apps.length - 1) : null;
-}
-
 server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
   socket.on("error", () => socket.destroy());
   const res = responseOnSocket(req, socket);
   if (!res) return void socket.destroy();
-  const label = appLabelOf(req.headers.host);
+  const label = appsDomainLabel(req.headers.host, APPS_DOMAIN, PUBLIC_URL);
   if (label !== null && isDnsLabel(label) && isWebSocketUpgrade(req))
     return relayUpgradeToAppHost(req, res, { socket, head }, CORE, clientIpOf(req));
   void withRequestContext("portal", req, res, () => handle(req, res)).catch((error: unknown) =>
@@ -750,7 +741,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   res.setHeader("x-content-type-options", "nosniff");
   res.setHeader("x-frame-options", "DENY");
 
-  const appLabel = appLabelOf(req.headers.host);
+  const appLabel = appsDomainLabel(req.headers.host, APPS_DOMAIN, PUBLIC_URL);
   if (appLabel !== null) {
     if (!isDnsLabel(appLabel)) return json(res, 404, { error: "not_found" });
     if (await appHandoff.redeem(req, res, url)) return;
