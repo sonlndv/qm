@@ -1,6 +1,6 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { reportHandledError } from "./browser-errors";
-import { api } from "./core-bridge";
+import { browserPush, subscribed, subscribeToPush, syncPushSubscription, unsubscribeFromPush } from "./web-push";
 import { inDesktopApp } from "./desktop-computer";
 import { appState, can } from "./shell-state";
 import { brandName } from "./ui";
@@ -12,22 +12,16 @@ export interface ReplyNotice {
 }
 
 const PROMPT_DISMISSED_KEY = "qm.notifications.prompt-dismissed";
-const PUSH_OWNER_KEY = "qm.notifications.push-owner";
-const subscriptionPath = "/api/push/subscription";
 const listeners = new Set<() => void>();
 
 let openConversation: (sessionId: string) => Promise<boolean>;
 let isOpen: (sessionId: string) => boolean = () => false;
-let subscribed = false;
-let pending: Promise<void> | undefined;
+let pending = false;
 let failed = false;
 
-const browserPush = (): boolean =>
-  !inDesktopApp() && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
 const permission = (): boolean => can(inDesktopApp() ? "notifications" : "web_push");
 const offered = (): boolean => permission() && (inDesktopApp() || browserPush());
 const canNotify = (): boolean => offered() && !appState.me?.impersonatedBy;
-const owner = (): string => JSON.stringify([appState.me?.org, appState.me?.user]);
 const on = (): boolean => Notification.permission === "granted" && (inDesktopApp() || subscribed);
 
 function homeScreenHint(): boolean {
@@ -53,39 +47,17 @@ function changed(): void {
 function update(action: () => Promise<void>): void {
   if (pending) return;
   failed = false;
-  pending = action()
+  pending = true;
+  void action()
     .catch((error: unknown) => {
       failed = true;
       reportHandledError("web notifications", error);
     })
     .finally(() => {
-      pending = undefined;
+      pending = false;
       changed();
     });
   changed();
-}
-
-async function currentSubscription(): Promise<PushSubscription | null> {
-  const registration = await navigator.serviceWorker.getRegistration();
-  return (await registration?.pushManager.getSubscription()) ?? null;
-}
-
-async function removeSubscription(subscription: PushSubscription): Promise<void> {
-  await subscription.unsubscribe();
-  subscribed = false;
-  localStorage.removeItem(PUSH_OWNER_KEY);
-  await api(subscriptionPath, { method: "DELETE", body: JSON.stringify({ endpoint: subscription.endpoint }) });
-}
-
-export async function stopPushOnSignOut(): Promise<void> {
-  if (!browserPush()) return;
-  await pending;
-  try {
-    const subscription = await currentSubscription();
-    if (subscription) await removeSubscription(subscription);
-  } catch (error) {
-    reportHandledError("sign out of web push", error);
-  }
 }
 
 export function startNotifications(
@@ -95,34 +67,17 @@ export function startNotifications(
   openConversation = open;
   isOpen = opened;
   if (!browserPush() || appState.me?.impersonatedBy) return;
-  update(async () => {
-    const subscription = await currentSubscription();
-    if (subscription && localStorage.getItem(PUSH_OWNER_KEY) !== owner()) await removeSubscription(subscription);
-    else subscribed = Boolean(subscription);
-  });
+  update(syncPushSubscription);
 }
 
 function turnOnNotifications(): void {
-  update(async () => {
-    if (Notification.permission !== "granted" && (await Notification.requestPermission()) !== "granted") return;
-    if (!browserPush()) return;
-    const { publicKey } = await api<{ publicKey: string }>("/api/push/key");
-    const registration = await navigator.serviceWorker.getRegistration();
-    if (!registration) throw new Error("Notification service worker is unavailable");
-    const { pushManager } = registration.active ? registration : await navigator.serviceWorker.ready;
-    const subscription = await pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: publicKey });
-    await api(subscriptionPath, { method: "POST", body: JSON.stringify(subscription) });
-    localStorage.setItem(PUSH_OWNER_KEY, owner());
-    subscribed = true;
-  });
-}
-
-function turnOffNotifications(): void {
-  update(async () => {
-    const subscription = await currentSubscription();
-    if (subscription) await removeSubscription(subscription);
-    subscribed = false;
-  });
+  update(
+    inDesktopApp()
+      ? async () => {
+          await Notification.requestPermission();
+        }
+      : subscribeToPush,
+  );
 }
 
 function dismissPrompt(): void {
@@ -147,15 +102,15 @@ const browserNote = "Get a notification when a reply arrives.";
 const failureNote = "Couldn't update notifications. Try again.";
 
 export function notificationPrompt(): TemplateResult | typeof nothing {
-  if (!canNotify() || (Notification.permission !== "default" && !failed) || localStorage.getItem(PROMPT_DISMISSED_KEY))
+  if (!canNotify() || Notification.permission !== "default" || localStorage.getItem(PROMPT_DISMISSED_KEY))
     return nothing;
   const note = inDesktopApp()
     ? html`Get a notification when ${brandName()} replies in a conversation you aren't viewing.`
     : browserNote;
   return html`
     <div class="top-banner notify" role="status">
-      <span>${failed ? failureNote : note}</span>
-      <button class="top-banner-action" type="button" ?disabled=${Boolean(pending)} @click=${turnOnNotifications}>
+      <span>${note}</span>
+      <button class="top-banner-action" type="button" ?disabled=${pending} @click=${turnOnNotifications}>
         Turn on
       </button>
       <button class="top-banner-action" type="button" @click=${dismissPrompt}>Not now</button>
@@ -181,8 +136,8 @@ export function notificationsSettingsRow(): TemplateResult | typeof nothing {
       action = html`<button
         class="btn settings-row-action"
         type="button"
-        ?disabled=${Boolean(pending)}
-        @click=${enabled ? turnOffNotifications : turnOnNotifications}
+        ?disabled=${pending}
+        @click=${enabled ? () => update(unsubscribeFromPush) : turnOnNotifications}
       >
         ${enabled ? "Turn off" : "Turn on"}
       </button>`;

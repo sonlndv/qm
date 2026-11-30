@@ -7,7 +7,7 @@ import { reportFailureAs } from "../util/errors.ts";
 import { fitReplyNotice, type ReplyNotice } from "./reply-notifications.ts";
 
 const VAPID_SETTING = "web_push_vapid_keys";
-const PUSH_PAYLOAD_BYTES = 3_072;
+const RFC8291_MAX_PLAINTEXT_BYTES = 3_993;
 
 type SubscriptionRow = { endpoint: string; person: string; p256dh: string; auth: string };
 
@@ -67,7 +67,7 @@ export function createWebPush(
       const expired: SubscriptionRow[] = [];
       const deliver = async (row: SubscriptionRow) => {
         const { endpoint, person, p256dh, auth } = row;
-        const payload = JSON.stringify(fitReplyNotice(notices.get(person)!, PUSH_PAYLOAD_BYTES));
+        const payload = JSON.stringify(fitReplyNotice(notices.get(person)!, RFC8291_MAX_PLAINTEXT_BYTES));
         const request = generateRequestDetails({ endpoint, keys: { p256dh, auth } }, payload, { vapidDetails });
         const response = await fetchPush(request.endpoint, {
           method: request.method,

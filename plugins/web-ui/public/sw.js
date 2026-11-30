@@ -6,8 +6,11 @@ const startupAssets = ["__QM_ASSETS__"];
 async function installShell() {
   const cache = await caches.open(cacheName);
   const shell = await fetch("/", { cache: "no-cache", redirect: "error" });
-  if (!shell.ok || shell.headers.get("x-qm-release") !== release) {
-    throw new Error(`Unable to cache the shell for release ${release} (HTTP ${shell.status})`);
+  const observed = shell.headers.get("x-qm-release");
+  if (!shell.ok || observed !== release) {
+    throw new Error(
+      `Unable to cache the shell for release ${release} (x-qm-release ${observed ?? "missing"}, HTTP ${shell.status})`,
+    );
   }
   await cache.addAll(startupAssets.map((url) => new Request(url, { redirect: "error" })));
   await cache.put("/", shell);
@@ -35,14 +38,8 @@ async function navigate(request) {
   }
 }
 
-async function asset(event) {
-  const { request } = event;
-  const cache = await caches.open(cacheName);
-  const cached = await cache.match(request);
-  if (cached) return cached;
-  const response = await fetch(request);
-  if (response.status === 200 && !response.redirected) event.waitUntil(cache.put(request, response.clone()));
-  return response;
+async function asset(request) {
+  return (await caches.match(request, { cacheName })) ?? fetch(request);
 }
 
 function appOwned({ origin, pathname }) {
@@ -53,7 +50,7 @@ self.addEventListener("fetch", (event) => {
   const { request } = event;
   const url = new URL(request.url);
   if (!appOwned(url) || request.method !== "GET" || request.headers.has("range")) return;
-  if (url.pathname.startsWith("/assets/")) event.respondWith(asset(event));
+  if (url.pathname.startsWith("/assets/")) event.respondWith(asset(request));
   else if (request.mode === "navigate") event.respondWith(navigate(request));
 });
 

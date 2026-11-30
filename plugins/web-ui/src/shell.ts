@@ -56,7 +56,8 @@ import { markConnectorConnected } from "./chat";
 import { clearSkillsCache, resyncModelSelection } from "./composer";
 import { allConversations, ensureDeliveryStream, mainConversation, onExitCanvas } from "./conversations";
 import { reloadIntoServedRelease } from "./stale-release";
-import { notificationPrompt, onNotificationStateChange, startNotifications, stopPushOnSignOut } from "./notifications";
+import { notificationPrompt, onNotificationStateChange, startNotifications } from "./notifications";
+import { stopPushOnSignOut } from "./web-push";
 import { clearAllDrafts, newChatDraftKey, saveDraft, storedDraft } from "./drafts";
 import { deepLinkPath, fileLinkTarget, isPlainLeftClick, parseDeepLink, sessionLinkTarget, UI_BASE } from "./deep-link";
 import {
