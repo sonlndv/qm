@@ -1,6 +1,7 @@
 import { MAX_NOTIFY_PAYLOAD_BYTES } from "../persistence/postgres-notify-bus.ts";
 import type { SessionStateBus, SessionStateEvent } from "../runs/session-state-bus.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
+import type { Tenant } from "../tenants/context.ts";
 import type { FeatureFlagStore } from "../feature-flags.ts";
 import { scopeId } from "../types.ts";
 import { reportFailure } from "../util/errors.ts";
@@ -20,14 +21,20 @@ const noticeBytes = (notice: ReplyNotice): number => Buffer.byteLength(JSON.stri
 
 export function fitReplyNotice(notice: ReplyNotice, maxBytes = REPLY_NOTICE_MAX_BYTES): ReplyNotice {
   if (noticeBytes(notice) <= maxBytes) return notice;
-  let room = maxBytes - noticeBytes({ ...notice, body: "…" });
-  let body = "";
-  for (const char of notice.body) {
-    room -= Buffer.byteLength(JSON.stringify(char), "utf8") - 2;
-    if (room < 0) break;
-    body += char;
-  }
-  return { ...notice, body: `${body}…` };
+  const clip = (text: string, room: number) => {
+    let result = "";
+    for (const char of text) {
+      room -= Buffer.byteLength(JSON.stringify(char), "utf8") - 2;
+      if (room < 0) break;
+      result += char;
+    }
+    return result + "…";
+  };
+  const title =
+    noticeBytes({ ...notice, body: "…" }) <= maxBytes
+      ? notice.title
+      : clip(notice.title, maxBytes - noticeBytes({ ...notice, title: "…", body: "…" }));
+  return { ...notice, title, body: clip(notice.body, maxBytes - noticeBytes({ ...notice, title, body: "…" })) };
 }
 
 export async function webNotificationsOn(
@@ -40,27 +47,33 @@ export async function webNotificationsOn(
 export function watchReplyNotices(deps: {
   bus: SessionStateBus;
   sessions: Pick<SessionStore, "claimReplyNotifications">;
+  push?: (tenant: Tenant, notices: ReadonlyMap<string, ReplyNotice>) => Promise<void>;
   notifiable: () => Promise<readonly string[] | "everyone">;
 }): () => void {
-  const notify = async (event: SessionStateEvent): Promise<void> => {
+  const notify = async (event: SessionStateEvent, tenant?: Tenant): Promise<void> => {
     if (!NOTIFYING_STATES.has(event.state) || !event.sessionId) return;
     const people = await deps.notifiable();
     if (people !== "everyone" && !people.length) return;
     const sessionId = event.sessionId;
     const claims = await deps.sessions.claimReplyNotifications(sessionId, people);
     if (!claims.length) return;
-    for (const claim of claims)
+    const notices = new Map<string, ReplyNotice>();
+    for (const claim of claims) {
+      const notice = fitReplyNotice({ sessionId, title: claim.title?.trim() || UNTITLED, body: claim.text.trim() });
+      notices.set(claim.principalId, notice);
       deps.bus.emit({
         threadRef: event.threadRef,
         sessionId,
         participants: [claim.principalId],
         state: "notify",
-        notice: fitReplyNotice({ sessionId, title: claim.title?.trim() || UNTITLED, body: claim.text.trim() }),
+        notice,
         at: Date.now(),
       });
+    }
+    if (tenant) await deps.push?.(tenant, notices);
   };
-  return deps.bus.subscribe((event) =>
-    notify(event).catch((error: unknown) =>
+  return deps.bus.subscribe((event, tenant) =>
+    notify(event, tenant).catch((error: unknown) =>
       reportFailure("notifications: claim reply notices", error, `session=${event.sessionId ?? event.threadRef}`),
     ),
   );

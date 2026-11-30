@@ -56,7 +56,8 @@ import { markConnectorConnected } from "./chat";
 import { clearSkillsCache, resyncModelSelection } from "./composer";
 import { allConversations, ensureDeliveryStream, mainConversation, onExitCanvas } from "./conversations";
 import { reloadIntoServedRelease } from "./stale-release";
-import { notificationPrompt, onNotificationStateChange, startNotifications } from "./notifications";
+import { inDesktopApp } from "./desktop-computer";
+import { notificationPrompt, onNotificationStateChange, startNotifications, stopPushOnSignOut } from "./notifications";
 import { clearAllDrafts, newChatDraftKey, saveDraft, storedDraft } from "./drafts";
 import { deepLinkPath, fileLinkTarget, isPlainLeftClick, parseDeepLink, sessionLinkTarget, UI_BASE } from "./deep-link";
 import {
@@ -306,6 +307,7 @@ const ICON = {
 };
 
 export async function signOut(): Promise<void> {
+  await stopPushOnSignOut();
   stopAnalytics();
   stopBrowserErrors();
   const portal = authMode === "portal";
@@ -1289,7 +1291,10 @@ export async function boot(): Promise<void> {
   ensureDeliveryStream();
   startNotifications(
     (sessionId) => void openSessionAtMessage(sessionId, null, undefined, "push"),
-    (sessionId) => openConversationIds().includes(sessionId),
+    (sessionId) =>
+      inDesktopApp()
+        ? openConversationIds().includes(sessionId)
+        : allConversations().some(({ state }) => state.sessionId === sessionId && state.host?.getClientRects().length),
   );
   warmDeferredChunks();
   void refreshInbox({ silent: true });

@@ -3384,6 +3384,15 @@ CREATE TABLE public.users (
     CONSTRAINT users_source_check CHECK ((source = ANY (ARRAY['turn'::text, 'invite'::text, 'admin'::text])))
 );
 
+CREATE TABLE public.web_push_subscriptions (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    endpoint text NOT NULL,
+    person text NOT NULL,
+    p256dh text NOT NULL,
+    auth text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
 CREATE TABLE public.web_ui_state (
     id text NOT NULL,
     json jsonb NOT NULL,
@@ -3932,6 +3941,9 @@ ALTER TABLE ONLY public.users
 ALTER TABLE ONLY public.users
     ADD CONSTRAINT users_primary_alias_key UNIQUE (tenant_id, primary_alias);
 
+ALTER TABLE ONLY public.web_push_subscriptions
+    ADD CONSTRAINT web_push_subscriptions_pkey PRIMARY KEY (tenant_id, endpoint);
+
 ALTER TABLE ONLY public.web_ui_state
     ADD CONSTRAINT web_ui_state_pkey PRIMARY KEY (tenant_id, id);
 
@@ -4235,6 +4247,8 @@ CREATE INDEX team_rooms_scope ON public.team_rooms USING btree (scope_id);
 CREATE UNIQUE INDEX tenants_app_handle ON public.tenants USING btree (public.qm_tenant_handle(settings));
 
 CREATE UNIQUE INDEX tenants_partner_chat_account ON public.tenants USING btree (((settings ->> 'partnerChatAccount'::text)));
+
+CREATE INDEX web_push_subscriptions_person ON public.web_push_subscriptions USING btree (tenant_id, person);
 
 CREATE INDEX webhooks_inbound_id ON public.webhooks USING btree (id);
 
@@ -4804,6 +4818,9 @@ ALTER TABLE ONLY public.users
 
 ALTER TABLE ONLY public.users
     ADD CONSTRAINT users_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.web_push_subscriptions
+    ADD CONSTRAINT web_push_subscriptions_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.web_ui_state
     ADD CONSTRAINT web_ui_state_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
@@ -5407,6 +5424,8 @@ CREATE POLICY tenant_isolation ON public.user_links USING ((tenant_id = public.q
 
 CREATE POLICY tenant_isolation ON public.users USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.web_push_subscriptions USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.web_ui_state USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.webhook_history USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -5420,6 +5439,8 @@ ALTER TABLE public.tenants ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.user_links ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE public.web_push_subscriptions ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.web_ui_state ENABLE ROW LEVEL SECURITY;
 
@@ -5439,3 +5460,4 @@ REVOKE ALL ON FUNCTION public.qm_self_serve_tenant(issuer text, org text, brand 
 
 INSERT INTO public.tenants DEFAULT VALUES;
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0001-mark-earlier-links', 'a6a108bdf7d224393a5fa175ff5416e14e22303e3d76503d8559ac96f145425f');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0002-web-push-subscriptions', 'fdbdaff10e7b90463abb8173044adee1769c79ea32f14a28e1627aa107d4952a');

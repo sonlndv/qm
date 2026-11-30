@@ -84,6 +84,7 @@ test("each aliased path answers a cookie-only browser exactly as its /v1 route d
   const base = await core(t, (built) => {
     flags = built.featureFlags;
   });
+  await flags!.setEnabled("web_notifications", personalScope("alice"), true, "test");
   await flags!.setEnabled("inbox_loops", personalScope("alice"), true, "test");
   const cookie = browserSessionCookie("alice");
   for (const { path, target } of aliases.filter(({ method }) => method === "GET")) {

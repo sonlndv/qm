@@ -1,4 +1,9 @@
 import "./support/auto-fake-sprites.ts";
+import { randomBytes, createECDH } from "node:crypto";
+import { createPgPool } from "../src/persistence/pg-pool.ts";
+import { createWebPush } from "../src/notifications/web-push.ts";
+import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
@@ -166,4 +171,51 @@ test("/me names another person in the directory as the teammate, skipping the as
   ]);
   assert.equal((await me(cookie)).teammate, "Cy Lin");
   await built.directory.replace([]);
+});
+
+test("a browser subscription receives only the signed-in person's pushes and a gone endpoint is retired", async () => {
+  const pool = createPgPool(config.databaseUrl!);
+  const key = deriveConnectorKey(config.connectorSecretKey!, "web-push");
+  const calls: string[] = [];
+  const push = createWebPush(pool, key, "https://qm.test", async (url, request) => {
+    assert.equal(new Headers(request?.headers).get("content-encoding"), "aes128gcm");
+    assert.ok(request?.body instanceof Uint8Array && request.body.byteLength <= 4096);
+    calls.push(String(url));
+    return new Response(null, { status: 410 });
+  });
+  try {
+    const at = await serve({ webPush: push });
+    const person = "push@example.com";
+    const headers = {
+      cookie: browserSessionCookie(person),
+      origin: "https://qm.test",
+      "content-type": "application/json",
+    };
+    await built.featureFlags.setEnabled("web_notifications", scopeId("personal", person), true, "test");
+    const [fromRoute, fromOtherCore] = await Promise.all([
+      fetch(at + "/api/push/key", { headers }).then((r) => r.json()),
+      createWebPush(pool, key, "https://qm.test").publicKey(testTenant),
+    ]);
+    assert.deepEqual(fromRoute, { publicKey: fromOtherCore });
+    const endpoint = "https://push.example.com/device";
+    const keys = {
+      p256dh: createECDH("prime256v1").generateKeys().toString("base64url"),
+      auth: randomBytes(16).toString("base64url"),
+    };
+    const register = await fetch(at + "/api/push/subscription", {
+      headers,
+      method: "POST",
+      body: JSON.stringify({ person: "other", endpoint, keys }),
+    });
+    assert.equal(register.status, 200, await register.text());
+    const notice = { sessionId: "s", title: "t".repeat(4000), body: "é".repeat(4000) };
+    await push.send(testTenant, new Map([["other", notice]]));
+    assert.deepEqual(calls, []);
+    const notices = new Map([[person, notice]]);
+    await push.send(testTenant, notices);
+    await push.send(testTenant, notices);
+    assert.deepEqual(calls, [endpoint]);
+  } finally {
+    await pool.close();
+  }
 });

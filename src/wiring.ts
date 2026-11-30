@@ -348,6 +348,7 @@ import { finishProcessCredentials } from "./credentials/execute-files.ts";
 import { createTurnStream } from "./runs/turn-stream.ts";
 import type { SessionStateBus } from "./runs/session-state-bus.ts";
 import { createPostgresSessionStateBus } from "./runs/postgres-session-state-bus.ts";
+import { createWebPush } from "./notifications/web-push.ts";
 import { watchReplyNotices } from "./notifications/reply-notifications.ts";
 import type { RunActivityStore } from "./runs/run-activity-store.ts";
 import { createPostgresRunActivityStore } from "./runs/postgres-run-activity-store.ts";
@@ -492,6 +493,7 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   sandboxResources: SandboxResources;
   blobTransfer: BlobTransferStore;
   fileUploads?: DirectFileUploads;
+  webPush?: ReturnType<typeof createWebPush>;
   featureFlags: FeatureFlagStore;
   decisions: DecisionStore;
   replayDedupe: ReplayDedupe;
@@ -2491,7 +2493,11 @@ export function buildApp(
       if (root) await settle(root);
     })().catch(swallowAs("session-state: terminal emit", undefined));
   });
+  const webPush = config.publicWebUrl
+    ? createWebPush(pgArtifactMap.pool, deriveConnectorKey(config.connectorSecretKey, "web-push"), config.publicWebUrl)
+    : undefined;
   watchReplyNotices({
+    push: webPush?.send,
     bus: sessionStateBus,
     sessions,
     notifiable: () => enabledPeople(featureFlags, "web_notifications"),
@@ -3170,6 +3176,7 @@ export function buildApp(
     sandboxResources,
     blobTransfer,
     fileUploads,
+    webPush,
     featureFlags,
     decisions,
     replayDedupe,

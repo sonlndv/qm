@@ -2491,6 +2491,10 @@ export const vi: Catalog = {
     "Turn off a departed person's sign-in and stop or archive what they own. Conversations, memory and files stay.":
       "Tắt quyền đăng nhập của người đã rời đi và dừng hoặc lưu trữ những gì họ sở hữu. Cuộc trò chuyện, memory và tệp vẫn được giữ.",
     "Turn off auto-sync": "Tắt tự động đồng bộ",
+    "Turn off": "Tắt",
+    "Add QM to your Home Screen to get notifications.": "Thêm QM vào Màn hình chính để nhận thông báo.",
+    "Allow notifications in your device settings.": "Cho phép thông báo trong phần cài đặt của thiết bị.",
+    "Couldn't update notifications. Try again.": "Không thể cập nhật thông báo. Hãy thử lại.",
     "Turn on": "Bật",
     "Turn on auto-sync": "Bật tự động đồng bộ",
     "Turn this cron on": "Bật cron này",
