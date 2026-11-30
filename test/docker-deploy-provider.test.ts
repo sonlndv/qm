@@ -46,8 +46,10 @@ test("Docker apps use isolated networks and remove them on destroy", async () =>
 
 test("with core in a container, apps get their files copied in, durable data, and a core-reachable address", async () => {
   const calls: string[] = [];
+  let listed = "";
   const dockerExec: DockerExec = async (args) => {
     calls.push(args.join(" "));
+    if (args[0] === "ps") return { code: 0, stdout: listed, stderr: "" };
     return { code: args[1] === "inspect" ? 1 : 0, stdout: "", stderr: "" };
   };
   const store = createDeployStore(testDeployBackings());
@@ -61,18 +63,24 @@ test("with core in a container, apps get their files copied in, durable data, an
   const appName = `agent-deploy-${app.id.slice(0, 12)}`;
 
   const endpoint = await provider.apply(app, app.versions[0]!);
-  await provider.destroy(app);
-
+  const applied = calls.splice(0);
   assert.deepEqual(endpoint, { host: appName, port: 8080 });
   assert.equal(provider.profile.dataDir, "/data");
-  const create = calls.find((c) => c.startsWith("create "))!;
+  const create = applied.find((c) => c.startsWith("create "))!;
   assert.ok(create.includes(`-v ${appName}-data:/data`) && create.includes("-e DATA_DIR=/data"));
   assert.ok(!create.includes("/data/deployments/one") && !create.includes(" -p "));
-  assert.ok(calls.includes(`cp /data/deployments/one/. ${appName}:/app`));
-  assert.ok(calls.includes(`network connect ${appName}-net qm-core`));
-  assert.ok(
-    calls.indexOf(`network disconnect ${appName}-net qm-core`) < calls.indexOf(`network rm ${appName}-net`),
-  );
+  assert.ok(applied.includes(`cp /data/deployments/one/. ${appName}:/app`));
+  assert.ok(applied.includes(`network connect ${appName}-net qm-core`));
+
+  await store.setEndpoint(app.id, endpoint);
+  listed = `${appName}\t${appName}-net\n`;
+  const restartedCore = createDockerDeployProvider({ dockerExec, coreContainer: "qm-core" });
+  const running = (await store.get(app.id))!;
+  assert.deepEqual(await restartedCore.resolveEndpoint!(running, running.versions[0]!), endpoint);
+  assert.ok(calls.splice(0).includes(`network connect ${appName}-net qm-core`));
+
+  await provider.destroy(app);
+  assert.ok(calls.indexOf(`network disconnect ${appName}-net qm-core`) < calls.indexOf(`network rm ${appName}-net`));
   assert.ok(!calls.some((c) => c.startsWith("volume rm")));
 });
 

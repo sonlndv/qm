@@ -163,6 +163,7 @@ export function createDockerDeployProvider(opts: DockerDeployProviderOptions = {
     async resolveEndpoint(d, version): Promise<DeployEndpoint | null> {
       if (checked.has(d.id)) return d.endpoint;
       if (!(await exists(d))) return null;
+      if (opts.coreContainer) await connectDockerNetwork(dexec, network(d), opts.coreContainer);
       const report = appReporter(opts.onError, d, version.env);
       if (await appGone(execIn(d), { appPort: APP_PORT, report })) return null;
       checked.set(d.id, true);
