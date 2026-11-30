@@ -1,4 +1,5 @@
 import "./support/auto-fake-sprites.ts";
+import { setTimeout as delay } from "node:timers/promises";
 import { randomBytes, randomUUID, createECDH } from "node:crypto";
 import { createPgPool } from "../src/persistence/pg-pool.ts";
 import { createWebPush } from "../src/notifications/web-push.ts";
@@ -177,6 +178,8 @@ test("a restarted core sends pending replies only to the signed-in person and re
   const pool = createPgPool(config.databaseUrl!);
   const key = deriveConnectorKey(config.connectorSecretKey!, "web-push");
   const calls: string[] = [];
+  let active = 0;
+  let peak = 0;
   const errors = t.mock.method(console, "error", () => {});
   const push = createWebPush(pool, key, "https://qm.test");
   const restart = () =>
@@ -187,6 +190,9 @@ test("a restarted core sends pending replies only to the signed-in person and re
       if (calls.length === 1) return new Response(null, { status: 503, headers: { "retry-after": "0" } });
       if (calls.length === 2) return new Response(null, { status: 201 });
       if (calls.length === 3) return new Response(`  BadJwtToken ${url}  `, { status: 403 });
+      peak = Math.max(peak, ++active);
+      await delay(100);
+      active--;
       return new Response(null, { status: String(url).endsWith("missing") ? 404 : 410 });
     });
   try {
@@ -244,11 +250,13 @@ test("a restarted core sends pending replies only to the signed-in person and re
     assert.ok(!error.includes("/device"));
     const missing = "https://push.example.com/missing";
     await push.save(testTenant, person, { endpoint: missing, keys });
+    const worker = restart();
     for (let i = 0; i < 2; i++) {
       await reply();
       await sessions.claimReplyNotifications(session.id, [person]);
-      await restart().drain();
+      await Promise.all([worker.drain(), worker.drain()]);
     }
+    assert.equal(peak, 1);
     assert.deepEqual(calls.sort(), [endpoint, endpoint, endpoint, endpoint, missing]);
   } finally {
     await pool.close();

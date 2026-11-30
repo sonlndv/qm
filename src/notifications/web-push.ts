@@ -86,6 +86,7 @@ export function createWebPush(
     }
     await response.body?.cancel().catch(reportFailureAs("notifications: release push response", undefined));
   };
+  let draining: Promise<void> | undefined;
   const drain = async () => {
     await claimThenBind(
       () => claimRows(pool, "due_web_push_tenants"),
@@ -144,6 +145,10 @@ export function createWebPush(
           endpoint,
         ]);
     },
-    drain,
+    drain() {
+      return (draining ??= drain().finally(() => {
+        draining = undefined;
+      }));
+    },
   };
 }
