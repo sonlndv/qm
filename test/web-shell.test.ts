@@ -157,7 +157,7 @@ test("only app pages get the offline shell", async () => {
     fetch: () => Promise.reject(new TypeError("offline")),
     caches: { match: async () => "cached shell" },
   });
-  const pages = ["/s/thread", "/bots/bot", "/settings/users"];
+  const pages = ["/s/thread", "/personas/ada", "/settings/users"];
   const other = [
     "/healthz",
     "/readyz",
