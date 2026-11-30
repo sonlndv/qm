@@ -81,7 +81,6 @@ function emojiTablePlugin(): Plugin {
 }
 
 export default defineConfig({
-  base: process.env.WEB_UI_BASE ?? "/",
   plugins: [emojiTablePlugin(), precacheShellAssets(), precompressStaticAssets()],
   resolve: {
     alias: [

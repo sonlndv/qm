@@ -2186,24 +2186,24 @@ test("AWS source builds honor configured build args and record git provenance", 
   writeFileSync(join(sourceDir, "uncommitted.txt"), "dirty\n");
   const priorPath = process.env.PATH;
   process.env.PATH = `${dir}:${priorPath}`;
-  const webUiConfig: QmConfig = {
+  const sourceConfig: QmConfig = {
     ...config,
     aws: {
       ...config.aws!,
       services: {
-        core: { ...config.aws!.services.core!, architecture: "amd64", buildArgs: { WEB_UI_BASE: "/custom/" } },
+        core: { ...config.aws!.services.core!, architecture: "amd64", buildArgs: { BUILD_LABEL: "preview" } },
       },
     },
   };
-  const fake = statefulAws(dir, webUiConfig);
+  const fake = statefulAws(dir, sourceConfig);
   try {
-    await awsUp(webUiConfig, dir, { yes: true, buildFrom: true, buildFromPath: sourceDir });
+    await awsUp(sourceConfig, dir, { yes: true, buildFrom: true, buildFromPath: sourceDir });
     const build = readFileSync(dockerLog, "utf8")
       .split("\n")
       .find((line) => line.includes("buildx build") && line.includes("qm-core"));
     assert.match(build ?? "", /--platform linux\/amd64/);
     assert.match(build ?? "", /--provenance=false/);
-    assert.match(build ?? "", /--build-arg WEB_UI_BASE=\/custom\//);
+    assert.ok(build?.includes("--build-arg BUILD_LABEL=preview"));
     const state = JSON.parse(readFileSync(fake.state, "utf8"));
     const manifestId = state.dynamo["deployment/current"].manifestId.S;
     const manifest = JSON.parse(state.dynamo[`deployment/manifest/${manifestId}`].manifest.S);
@@ -2213,15 +2213,15 @@ test("AWS source builds honor configured build args and record git provenance", 
       gitCommit: head,
       dirty: true,
     });
-    await assert.doesNotReject(() => awsCheckLive(webUiConfig, { report: false, configDir: dir }));
+    await assert.doesNotReject(() => awsCheckLive(sourceConfig, { report: false, configDir: dir }));
     const changedPrebuiltConfig: QmConfig = {
-      ...webUiConfig,
+      ...sourceConfig,
       imageOverrides: { core: `ghcr.io/acme/core@sha256:${"c".repeat(64)}` },
       aws: {
-        ...webUiConfig.aws!,
+        ...sourceConfig.aws!,
         services: {
-          ...webUiConfig.aws!.services,
-          core: { ...webUiConfig.aws!.services.core!, architecture: "arm64" },
+          ...sourceConfig.aws!.services,
+          core: { ...sourceConfig.aws!.services.core!, architecture: "arm64" },
         },
       },
     };

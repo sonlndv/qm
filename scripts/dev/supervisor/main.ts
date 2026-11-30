@@ -337,7 +337,7 @@ async function assembleAndPrepare(spec: BootSpec, tunnel: { pid: number | null }
   phase("env", "ok", `live turns (anthropic key from ${assembled.anthropicKeySource})`);
 
   phase("deps", "start");
-  await ensureDeps(worktree, { web: spec.web, webUiBasePath: spec.callerEnv.DEV_INSTANCE_WEB_UI_BASE || "/" }, log);
+  await ensureDeps(worktree, spec.web !== false, log);
   phase("deps", "ok");
 
   phase("sandbox", "start");
@@ -415,7 +415,6 @@ async function assembleAndPrepare(spec: BootSpec, tunnel: { pid: number | null }
     baseEnv: assembled.env,
     watch: spec.watch,
     web: spec.web,
-    webUiBasePath: spec.callerEnv.DEV_INSTANCE_WEB_UI_BASE || "/",
     ...(tokens ? { slack: { botToken: tokens.botToken, appToken: tokens.appToken } } : {}),
     databaseUrl,
     adminGrantsSeed,

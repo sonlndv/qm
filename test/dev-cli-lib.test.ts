@@ -417,7 +417,6 @@ test("supervised children share the selected dev org", () => {
       CODEX_HOME: "/tmp/home/.codex",
     },
     watch: false,
-    webUiBasePath: "/",
     slack: { botToken: "xoxb-test", appToken: "xapp-test" },
     databaseUrl: "postgres://localhost/qm",
     adminGrantsSeed: "",
@@ -442,7 +441,6 @@ test("child specs disable environment Slack tokens when no Slack tokens are supp
     ports: slotPorts("pool1"),
     baseEnv: { SLACK_BOT_TOKEN: "inherited-bot", SLACK_APP_TOKEN: "inherited-app" },
     watch: false,
-    webUiBasePath: "/",
     databaseUrl: "postgres://localhost/qm",
     adminGrantsSeed: "",
     coreSigningSecret: "",
@@ -495,7 +493,7 @@ test("Slack-only dependency preparation needs no web installation or build", asy
   const worktree = mkdtempSync(join(tmpdir(), "qm-dev-deps-"));
   try {
     mkdirSync(join(worktree, "node_modules/emoji-datasource"), { recursive: true });
-    await ensureDeps(worktree, { web: false, webUiBasePath: "/" }, () => {
+    await ensureDeps(worktree, false, () => {
       assert.fail("Slack-only startup must not install or build web dependencies");
     });
   } finally {

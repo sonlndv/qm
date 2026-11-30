@@ -18,10 +18,7 @@ environments). The real agent loop (model + the three primitives + memory + audi
 server-side in the core's sandbox; the browser is a thin chat client.
 
 **Behind the portal.** When fronted by `plugins/portal` (the public SSO front door), this SPA
-is served at the portal root — the default `WEB_UI_BASE=/` build is the one the portal fronts
-(the old `/web-ui/` prefix is gone; the portal 308-redirects `/web-ui/*` to root for stale
-links). The front-end joins its base via `import.meta.env.BASE_URL` (the `withBase()` helper in
-`core-bridge.ts`), so every base path behaves identically.
+is served at the portal root. The portal 308-redirects old `/web-ui/*` links to root.
 Core binds run reads and signals to the portal-verified actor;
 no run bearer is exposed to browser code or placed in a URL. The active-run resume index
 (`/api/runs/active`) is per-process best-effort with a durable core fallback for personal threads.
