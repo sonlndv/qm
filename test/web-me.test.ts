@@ -217,12 +217,22 @@ test("a restarted core sends pending replies only to the signed-in person and re
       p256dh: createECDH("prime256v1").generateKeys().toString("base64url"),
       auth: randomBytes(16).toString("base64url"),
     };
+    const status = async (cookie = headers.cookie) =>
+      (
+        await fetch(at + "/api/push/subscription/status", {
+          method: "POST",
+          headers: { ...headers, cookie },
+          body: JSON.stringify({ endpoint }),
+        })
+      ).json();
     const register = await fetch(at + "/api/push/subscription", {
       headers,
       method: "POST",
       body: JSON.stringify({ person: "other", endpoint, keys }),
     });
     assert.equal(register.status, 200, await register.text());
+    assert.deepEqual(await status(), { subscribed: true });
+    assert.deepEqual(await status(browserSessionCookie("other")), { subscribed: false });
     const { sessions } = built;
     const session = await sessions.getOrCreateByThread("web:push:inbox", "dm", personalScope(person), undefined, "web");
     await sessions.addParticipant(session.id, person, "t".repeat(4000));
@@ -256,6 +266,7 @@ test("a restarted core sends pending replies only to the signed-in person and re
       await sessions.claimReplyNotifications(session.id, [person]);
       await Promise.all([worker.drain(), worker.drain()]);
     }
+    assert.deepEqual(await status(), { subscribed: false });
     assert.equal(peak, 1);
     assert.deepEqual(calls.sort(), [endpoint, endpoint, endpoint, endpoint, missing]);
   } finally {

@@ -1,27 +1,22 @@
 import { reportHandledError } from "./browser-errors";
 import { api } from "./core-bridge";
 import { inDesktopApp } from "./desktop-computer";
-import { appState } from "./shell-state";
 
-const PUSH_OWNER_KEY = "qm.notifications.push-owner";
 const subscriptionPath = "/api/push/subscription";
 let session = 0;
 export let subscribed = false;
 
 export const browserPush = (): boolean =>
   !inDesktopApp() && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
-const owner = (): string => JSON.stringify([appState.me?.org, appState.me?.user]);
 
 async function currentSubscription(): Promise<PushSubscription | null> {
   const registration = await navigator.serviceWorker.getRegistration();
   return (await registration?.pushManager.getSubscription()) ?? null;
 }
 
-async function removeSubscription(subscription: PushSubscription): Promise<void> {
-  await api(subscriptionPath, { method: "DELETE", body: JSON.stringify({ endpoint: subscription.endpoint }) });
+async function unsubscribe(subscription: PushSubscription): Promise<void> {
   if (!(await subscription.unsubscribe())) throw new Error("Unable to unsubscribe from web push");
   subscribed = false;
-  localStorage.removeItem(PUSH_OWNER_KEY);
 }
 
 export async function stopPushOnSignOut(): Promise<void> {
@@ -30,9 +25,7 @@ export async function stopPushOnSignOut(): Promise<void> {
   try {
     const subscription = await currentSubscription();
     if (!subscription) return;
-    subscribed = false;
-    localStorage.removeItem(PUSH_OWNER_KEY);
-    if (!(await subscription.unsubscribe())) throw new Error("Unable to unsubscribe from web push");
+    await unsubscribe(subscription);
     await api(subscriptionPath, { method: "DELETE", body: JSON.stringify({ endpoint: subscription.endpoint }) });
   } catch (error) {
     reportHandledError("sign out of web push", error);
@@ -40,9 +33,17 @@ export async function stopPushOnSignOut(): Promise<void> {
 }
 
 export async function syncPushSubscription(): Promise<void> {
+  const currentSession = session;
+  subscribed = false;
   const subscription = await currentSubscription();
-  if (subscription && localStorage.getItem(PUSH_OWNER_KEY) !== owner()) await removeSubscription(subscription);
-  else subscribed = Boolean(subscription);
+  if (!subscription) return;
+  const status = await api<{ subscribed: boolean }>(subscriptionPath + "/status", {
+    method: "POST",
+    body: JSON.stringify({ endpoint: subscription.endpoint }),
+  });
+  if (session !== currentSession) return;
+  if (status.subscribed) subscribed = true;
+  else await unsubscribe(subscription);
 }
 
 async function waitForActivation(worker: ServiceWorker): Promise<void> {
@@ -77,12 +78,14 @@ export async function subscribeToPush(): Promise<void> {
   if (session !== currentSession) return;
   await api(subscriptionPath, { method: "POST", body: JSON.stringify(subscription) });
   if (session !== currentSession) return;
-  localStorage.setItem(PUSH_OWNER_KEY, owner());
   subscribed = true;
 }
 
 export async function unsubscribeFromPush(): Promise<void> {
   const subscription = await currentSubscription();
-  if (subscription) await removeSubscription(subscription);
+  if (subscription) {
+    await api(subscriptionPath, { method: "DELETE", body: JSON.stringify({ endpoint: subscription.endpoint }) });
+    await unsubscribe(subscription);
+  }
   subscribed = false;
 }

@@ -129,6 +129,16 @@ export function createWebPush(
     async publicKey(tenant: Tenant) {
       return (await vapid(pool.forTenant(tenant))).publicKey;
     },
+    async registered(tenant: Tenant, person: string, endpoint: string) {
+      const rows = await pool
+        .forTenant(tenant)
+        .q("SELECT 1 FROM web_push_subscriptions WHERE tenant_id = $1 AND endpoint = $2 AND person = $3", [
+          tenant.id,
+          endpoint,
+          person,
+        ]);
+      return rows.length > 0;
+    },
     async save(tenant: Tenant, person: string, { endpoint, keys }: PushSubscription) {
       await pool.forTenant(tenant).q(
         `INSERT INTO web_push_subscriptions (tenant_id, endpoint, person, p256dh, auth) VALUES ($1, $2, $3, $4, $5)

@@ -3,6 +3,7 @@ import { webNotificationsOn } from "../../notifications/reply-notifications.ts";
 import { refuseImpersonated, sendJson } from "../http.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 
+const statusPath = "/v1/web/push/subscription/status";
 const endpointSchema = z.object({
   endpoint: z.url().refine((value) => {
     const url = URL.parse(value);
@@ -20,9 +21,11 @@ async function subscription(ctx: ApiCtx): Promise<void> {
   const store = deps.webPush;
   if (!store) return sendJson(res, 503, { error: "not_available" });
   const tenant = tenantOf(ctx);
-  if (method === "DELETE") {
+  if (ctx.pathname === statusPath || method === "DELETE") {
     const parsed = endpointSchema.safeParse(ctx.body);
     if (!parsed.success) return sendJson(res, 400, { error: "invalid_endpoint" });
+    if (ctx.pathname === statusPath)
+      return sendJson(res, 200, { subscribed: await store.registered(tenant, actor.p, parsed.data.endpoint) });
     await store.remove(tenant, actor.p, parsed.data.endpoint);
   } else {
     if (!(await webNotificationsOn(deps, actor.p))) return sendJson(res, 403, { error: "forbidden" });
@@ -37,6 +40,7 @@ async function subscription(ctx: ApiCtx): Promise<void> {
 const access = { browser: true, actor: "person", auth: "source", handle: subscription } as const;
 export const webPushRoutes: ReadonlyArray<Route<ApiCtx>> = [
   { ...access, method: "GET", path: "/v1/web/push/key" },
+  { ...access, method: "POST", path: statusPath },
   { ...access, method: "POST", path: "/v1/web/push/subscription" },
   { ...access, method: "DELETE", path: "/v1/web/push/subscription" },
 ];
