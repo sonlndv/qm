@@ -69,15 +69,16 @@ test("with core in a container, apps get their files copied in, durable data, an
   const create = applied.find((c) => c.startsWith("create "))!;
   assert.ok(create.includes(`-v ${appName}-data:/data`) && create.includes("-e DATA_DIR=/data"));
   assert.ok(!create.includes("/data/deployments/one") && !create.includes(" -p "));
+  assert.ok(create.includes("--cap-drop=CAP_NET_RAW"));
   assert.ok(applied.includes(`cp /data/deployments/one/. ${appName}:/app`));
-  assert.ok(applied.includes(`network connect ${appName}-net qm-core`));
+  assert.ok(applied.includes(`network connect --gw-priority -1 ${appName}-net qm-core`));
 
   await store.setEndpoint(app.id, endpoint);
   listed = `${appName}\t${appName}-net\n`;
   const restartedCore = createDockerDeployProvider({ dockerExec, coreContainer: "qm-core" });
   const running = (await store.get(app.id))!;
   assert.deepEqual(await restartedCore.resolveEndpoint!(running, running.versions[0]!), endpoint);
-  assert.ok(calls.splice(0).includes(`network connect ${appName}-net qm-core`));
+  assert.ok(calls.splice(0).includes(`network connect --gw-priority -1 ${appName}-net qm-core`));
 
   await provider.destroy(app);
   assert.ok(calls.indexOf(`network disconnect ${appName}-net qm-core`) < calls.indexOf(`network rm ${appName}-net`));

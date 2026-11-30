@@ -119,6 +119,7 @@ export function createDockerDeployProvider(opts: DockerDeployProviderOptions = {
             "1",
             "--pids-limit",
             "256",
+            "--cap-drop=CAP_NET_RAW",
             ...(hostPort === undefined ? [] : ["-p", `127.0.0.1:${hostPort}:${APP_PORT}`]),
             "-v",
             `${volume(d)}:${APP_DATA_DIR}`,

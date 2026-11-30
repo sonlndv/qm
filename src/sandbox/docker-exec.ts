@@ -45,7 +45,7 @@ export async function dockerContainerNetworks(dexec: DockerExec, container: stri
 }
 
 export async function connectDockerNetwork(dexec: DockerExec, net: string, container: string): Promise<void> {
-  const r = await dexec(["network", "connect", net, container]);
+  const r = await dexec(["network", "connect", "--gw-priority", "-1", net, container]);
   if (r.code !== 0 && !(await dockerContainerNetworks(dexec, container))?.includes(net)) {
     throw new Error(`docker network connect ${net} ${container} failed: ${r.stderr.trim()}`);
   }
