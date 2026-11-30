@@ -109,7 +109,7 @@ export function ensureDeliveryStream(): void {
     },
     (event) => {
       if (event.state === "notify") {
-        if (event.notice) showReplyNotice(event.notice);
+        if (event.notice) void showReplyNotice(event.notice);
         return;
       }
       const ui = event.ui as { kind?: string; callId?: string; stop?: boolean } | undefined;

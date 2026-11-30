@@ -1,5 +1,4 @@
-import { JSDOM } from "jsdom";
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig, type Manifest, type Plugin } from "vite";
 import { fileURLToPath } from "node:url";
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
@@ -56,12 +55,17 @@ function precacheShellAssets(): Plugin {
     name: "qm-precache-shell-assets",
     apply: "build",
     writeBundle({ dir }) {
-      const shell = JSDOM.fragment(readFileSync(join(dir!, "index.html"), "utf8"));
-      const assets = [...shell.querySelectorAll('script[src], link[rel="stylesheet"], link[rel="modulepreload"]')]
-        .map((el) => el.getAttribute("src") ?? el.getAttribute("href"))
-        .filter((url) => url?.startsWith("/assets/"));
+      const { base } = this.environment.config;
+      const manifest: Manifest = JSON.parse(readFileSync(join(dir!, ".vite/manifest.json"), "utf8"));
+      const chunks = new Set(["index.html"]);
+      const assets = new Set<string>();
+      for (const key of chunks) {
+        const chunk = manifest[key];
+        for (const file of [chunk.file, ...(chunk.css ?? [])]) assets.add(base + file);
+        for (const dependency of chunk.imports ?? []) chunks.add(dependency);
+      }
       const worker = join(dir!, "sw.js");
-      writeFileSync(worker, readFileSync(worker, "utf8").replace('["__QM_ASSETS__"]', JSON.stringify(assets)));
+      writeFileSync(worker, readFileSync(worker, "utf8").replace('["__QM_ASSETS__"]', JSON.stringify([...assets])));
     },
   };
 }
@@ -98,6 +102,7 @@ export default defineConfig({
     ],
   },
   build: {
+    manifest: true,
     outDir: "dist-web",
     rollupOptions: { input: { main: here("index.html"), shared: here("shared.html") } },
     emptyOutDir: true,

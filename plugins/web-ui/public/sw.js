@@ -45,61 +45,50 @@ async function asset(event) {
   return response;
 }
 
+function appOwned({ origin, pathname }) {
+  return origin === self.location.origin && !["api", "v1", "auth", "d"].includes(pathname.split("/")[1]);
+}
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
-  const { origin, pathname } = new URL(request.url);
-  if (origin !== self.location.origin || request.method !== "GET" || request.headers.has("range")) return;
-  if (["api", "v1", "auth", "d"].includes(pathname.split("/")[1])) return;
-  if (pathname.startsWith("/assets/")) event.respondWith(asset(event));
+  const url = new URL(request.url);
+  if (!appOwned(url) || request.method !== "GET" || request.headers.has("range")) return;
+  if (url.pathname.startsWith("/assets/")) event.respondWith(asset(event));
   else if (request.mode === "navigate") event.respondWith(navigate(request));
 });
 
-function isViewing(client, sessionId) {
+function requestOpenSession(client, sessionId) {
   return new Promise((resolve) => {
     const { port1, port2 } = new MessageChannel();
-    const finish = (viewing) => {
+    const finish = (opened) => {
       clearTimeout(deadline);
       port1.close();
-      resolve(viewing);
+      resolve(opened);
     };
     const deadline = setTimeout(() => finish(false), 1000);
     port1.onmessage = (event) => finish(event.data === true);
-    client.postMessage({ type: "qm:viewing-session", sessionId }, [port2]);
+    client.postMessage({ type: "qm:open-session", sessionId }, [port2]);
   });
-}
-
-async function appWindows() {
-  const windows = await self.clients.matchAll({ type: "window" });
-  return windows.filter((client) => {
-    const { origin, pathname } = new URL(client.url);
-    return (
-      origin === self.location.origin &&
-      client.frameType !== "nested" &&
-      !["auth", "d", "api", "v1"].includes(pathname.split("/")[1])
-    );
-  });
-}
-
-async function notifyReply({ sessionId, title, body }) {
-  const windows = await appWindows();
-  const focused = windows.filter((client) => client.focused && client.visibilityState === "visible");
-  if ((await Promise.all(focused.map((client) => isViewing(client, sessionId)))).includes(true)) return;
-  await self.registration.showNotification(title, { body, tag: sessionId });
 }
 
 self.addEventListener("push", (event) => {
-  if (event.data) event.waitUntil(notifyReply(event.data.json()));
+  const { sessionId, title = "New reply", body } = event.data?.json() ?? {};
+  event.waitUntil(self.registration.showNotification(title, { body, tag: sessionId }));
 });
 
 async function openReply(sessionId) {
-  const [client] = await appWindows();
-  if (client) {
-    await client.focus();
-    client.postMessage({ type: "qm:open-session", sessionId });
-    return;
+  try {
+    const windows = await self.clients.matchAll({ type: "window" });
+    const client = windows.find((win) => win.frameType !== "nested" && appOwned(new URL(win.url)));
+    if (client && sessionId && (await requestOpenSession(client, sessionId))) {
+      await client.focus();
+      return;
+    }
+  } catch (error) {
+    console.warn("Unable to open reply in an existing window", error);
   }
   const url = new URL("/", self.location.origin);
-  url.searchParams.set("session", sessionId);
+  if (sessionId) url.searchParams.set("session", sessionId);
   await self.clients.openWindow(url.href);
 }
 

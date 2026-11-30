@@ -1290,7 +1290,7 @@ export async function boot(): Promise<void> {
   shellMounted = true;
   ensureDeliveryStream();
   startNotifications(
-    (sessionId) => void openSessionAtMessage(sessionId, null, undefined, "push"),
+    (sessionId) => openSessionAtMessage(sessionId, null, undefined, "push"),
     (sessionId) =>
       inDesktopApp()
         ? openConversationIds().includes(sessionId)

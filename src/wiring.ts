@@ -2493,9 +2493,11 @@ export function buildApp(
       if (root) await settle(root);
     })().catch(swallowAs("session-state: terminal emit", undefined));
   });
-  const webPush = config.publicWebUrl
-    ? createWebPush(pgArtifactMap.pool, deriveConnectorKey(config.connectorSecretKey, "web-push"), config.publicWebUrl)
-    : undefined;
+  const pushSubject = URL.parse(config.publicWebUrl ?? "");
+  const webPush =
+    pushSubject?.protocol === "https:"
+      ? createWebPush(pgArtifactMap.pool, deriveConnectorKey(config.connectorSecretKey, "web-push"), pushSubject.href)
+      : undefined;
   watchReplyNotices({
     push: webPush?.send,
     bus: sessionStateBus,

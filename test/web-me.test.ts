@@ -191,7 +191,10 @@ test("a browser subscription receives only the signed-in person's pushes and a g
       origin: "https://qm.test",
       "content-type": "application/json",
     };
+    assert.deepEqual((await me(headers.cookie, at)).permissions, []);
     await built.featureFlags.setEnabled("web_notifications", scopeId("personal", person), true, "test");
+    assert.deepEqual((await me(headers.cookie)).permissions, ["notifications"]);
+    assert.deepEqual((await me(headers.cookie, at)).permissions, ["notifications", "web_push"]);
     const [fromRoute, fromOtherCore] = await Promise.all([
       fetch(at + "/api/push/key", { headers }).then((r) => r.json()),
       createWebPush(pool, key, "https://qm.test").publicKey(testTenant),
