@@ -1066,6 +1066,7 @@ export const vi: Catalog = {
     "Generate an App Configuration Token at": "Tạo App Configuration Token tại",
     "Generate Token and Scopes": "Tạo token và phạm vi",
     "Get a notification when": "Nhận thông báo khi",
+    "Get a notification when a reply arrives.": "Nhận thông báo khi có câu trả lời.",
     "Get a notification when a reply lands in a conversation you aren't viewing.":
       "Nhận thông báo khi có trả lời trong cuộc trò chuyện bạn đang không xem.",
     "Get this deployment ready for real conversations. Secrets are validated, encrypted in durable storage, and never displayed again.":

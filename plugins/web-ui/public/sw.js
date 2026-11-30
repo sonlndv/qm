@@ -46,7 +46,7 @@ async function asset(event) {
 }
 
 function appOwned({ origin, pathname }) {
-  return origin === self.location.origin && !["api", "v1", "auth", "d"].includes(pathname.split("/")[1]);
+  return origin === self.location.origin && !["api", "v1", "auth", "d", "share"].includes(pathname.split("/")[1]);
 }
 
 self.addEventListener("fetch", (event) => {
@@ -57,38 +57,24 @@ self.addEventListener("fetch", (event) => {
   else if (request.mode === "navigate") event.respondWith(navigate(request));
 });
 
-function requestOpenSession(client, sessionId) {
-  return new Promise((resolve) => {
-    const { port1, port2 } = new MessageChannel();
-    const finish = (opened) => {
-      clearTimeout(deadline);
-      port1.close();
-      resolve(opened);
-    };
-    const deadline = setTimeout(() => finish(false), 1000);
-    port1.onmessage = (event) => finish(event.data === true);
-    client.postMessage({ type: "qm:open-session", sessionId }, [port2]);
-  });
-}
-
 self.addEventListener("push", (event) => {
   const { sessionId, title = "New reply", body } = event.data?.json() ?? {};
   event.waitUntil(self.registration.showNotification(title, { body, tag: sessionId }));
 });
 
 async function openReply(sessionId) {
-  try {
-    const windows = await self.clients.matchAll({ type: "window" });
-    const client = windows.find((win) => win.frameType !== "nested" && appOwned(new URL(win.url)));
-    if (client && sessionId && (await requestOpenSession(client, sessionId))) {
-      await client.focus();
-      return;
-    }
-  } catch (error) {
-    console.warn("Unable to open reply in an existing window", error);
-  }
   const url = new URL("/", self.location.origin);
   if (sessionId) url.searchParams.set("session", sessionId);
+  const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  const client = windows.find((win) => win.frameType !== "nested" && appOwned(new URL(win.url)));
+  if (client) {
+    await client.focus().catch((error) => console.warn("Unable to focus reply window", error));
+    try {
+      if (await client.navigate(url.href)) return;
+    } catch (error) {
+      console.warn("Unable to navigate reply window", error);
+    }
+  }
   await self.clients.openWindow(url.href);
 }
 

@@ -9,6 +9,8 @@ import { fitReplyNotice, type ReplyNotice } from "./reply-notifications.ts";
 const VAPID_SETTING = "web_push_vapid_keys";
 const PUSH_PAYLOAD_BYTES = 3_072;
 
+type SubscriptionRow = { endpoint: string; person: string; p256dh: string; auth: string };
+
 export function createWebPush(
   pool: Pick<PgPool, "forTenant">,
   key: SecretKey,
@@ -56,19 +58,15 @@ export function createWebPush(
     },
     async send(tenant: Tenant, notices: ReadonlyMap<string, ReplyNotice>) {
       const db = pool.forTenant(tenant);
-      const rows = await db.q(
+      const rows = (await db.q(
         "SELECT endpoint, person, p256dh, auth FROM web_push_subscriptions WHERE tenant_id = $1 AND person = ANY($2::text[])",
         [tenant.id, [...notices.keys()]],
-      );
+      )) as SubscriptionRow[];
       if (!rows.length) return;
       const vapidDetails = { ...(await vapid(db)), subject };
-      const deliver = async (row: Record<string, unknown>) => {
-        const { endpoint, person, p256dh, auth } = row as {
-          endpoint: string;
-          person: string;
-          p256dh: string;
-          auth: string;
-        };
+      const expired: SubscriptionRow[] = [];
+      const deliver = async (row: SubscriptionRow) => {
+        const { endpoint, person, p256dh, auth } = row;
         const payload = JSON.stringify(fitReplyNotice(notices.get(person)!, PUSH_PAYLOAD_BYTES));
         const request = generateRequestDetails({ endpoint, keys: { p256dh, auth } }, payload, { vapidDetails });
         const response = await fetchPush(request.endpoint, {
@@ -77,18 +75,33 @@ export function createWebPush(
           body: new Uint8Array(request.body),
           redirect: "manual",
         });
+        if (response.status === 404 || response.status === 410) expired.push(row);
+        else if (!response.ok) {
+          const url = new URL(endpoint);
+          let detail = (await response.text()).trim();
+          for (const secret of [endpoint, url.pathname + url.search, url.pathname, p256dh, auth]) {
+            if (secret && secret !== "/") detail = detail.replaceAll(secret, "[redacted]");
+          }
+          throw new Error(`Push service ${url.origin} responded with HTTP ${response.status} ${detail}`.trimEnd());
+        }
         await response.body?.cancel();
-        if (response.status === 404 || response.status === 410)
-          await db.q(
-            "DELETE FROM web_push_subscriptions WHERE tenant_id = $1 AND endpoint = $2 AND person = $3 AND p256dh = $4 AND auth = $5",
-            [tenant.id, endpoint, person, p256dh, auth],
-          );
-        else if (!response.ok)
-          throw new Error(`Push service ${new URL(endpoint).origin} responded with HTTP ${response.status}`);
       };
       await Promise.all(
         rows.map((row) => deliver(row).catch(reportFailureAs("notifications: push delivery", undefined))),
       );
+      if (expired.length) {
+        await db.q(
+          `DELETE FROM web_push_subscriptions WHERE tenant_id = $1 AND (endpoint, person, p256dh, auth)
+           IN (SELECT * FROM unnest($2::text[], $3::text[], $4::text[], $5::text[]))`,
+          [
+            tenant.id,
+            expired.map((row) => row.endpoint),
+            expired.map((row) => row.person),
+            expired.map((row) => row.p256dh),
+            expired.map((row) => row.auth),
+          ],
+        );
+      }
     },
   };
 }

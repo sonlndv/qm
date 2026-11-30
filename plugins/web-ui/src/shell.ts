@@ -56,7 +56,6 @@ import { markConnectorConnected } from "./chat";
 import { clearSkillsCache, resyncModelSelection } from "./composer";
 import { allConversations, ensureDeliveryStream, mainConversation, onExitCanvas } from "./conversations";
 import { reloadIntoServedRelease } from "./stale-release";
-import { inDesktopApp } from "./desktop-computer";
 import { notificationPrompt, onNotificationStateChange, startNotifications, stopPushOnSignOut } from "./notifications";
 import { clearAllDrafts, newChatDraftKey, saveDraft, storedDraft } from "./drafts";
 import { deepLinkPath, fileLinkTarget, isPlainLeftClick, parseDeepLink, sessionLinkTarget, UI_BASE } from "./deep-link";
@@ -1291,10 +1290,7 @@ export async function boot(): Promise<void> {
   ensureDeliveryStream();
   startNotifications(
     (sessionId) => openSessionAtMessage(sessionId, null, undefined, "push"),
-    (sessionId) =>
-      inDesktopApp()
-        ? openConversationIds().includes(sessionId)
-        : allConversations().some(({ state }) => state.sessionId === sessionId && state.host?.getClientRects().length),
+    (sessionId) => openConversationIds().includes(sessionId),
   );
   warmDeferredChunks();
   void refreshInbox({ silent: true });

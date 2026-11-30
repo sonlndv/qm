@@ -88,15 +88,6 @@ export async function stopPushOnSignOut(): Promise<void> {
   }
 }
 
-function onWorkerMessage(event: MessageEvent): void {
-  const { data } = event;
-  if (event.source !== navigator.serviceWorker.controller || typeof data?.sessionId !== "string") return;
-  if (data.type !== "qm:open-session") return;
-  void openConversation(data.sessionId)
-    .then((opened) => event.ports[0]?.postMessage(opened))
-    .catch((error: unknown) => reportHandledError("open reply notification", error));
-}
-
 export function startNotifications(
   open: (sessionId: string) => Promise<boolean>,
   opened: (sessionId: string) => boolean,
@@ -104,7 +95,6 @@ export function startNotifications(
   openConversation = open;
   isOpen = opened;
   if (!browserPush() || appState.me?.impersonatedBy) return;
-  navigator.serviceWorker.addEventListener("message", onWorkerMessage);
   update(async () => {
     const subscription = await currentSubscription();
     if (subscription && localStorage.getItem(PUSH_OWNER_KEY) !== owner()) await removeSubscription(subscription);
@@ -143,21 +133,8 @@ function dismissPrompt(): void {
 const viewing = (sessionId: string): boolean =>
   isOpen(sessionId) && document.visibilityState === "visible" && document.hasFocus();
 
-export async function showReplyNotice(notice: ReplyNotice): Promise<void> {
-  if (!canNotify() || Notification.permission !== "granted") return;
-  if (!inDesktopApp()) {
-    if (viewing(notice.sessionId)) {
-      try {
-        const registration = await navigator.serviceWorker.getRegistration();
-        const notifications = await registration?.getNotifications({ tag: notice.sessionId });
-        for (const notification of notifications ?? []) notification.close();
-      } catch (error) {
-        reportHandledError("dismiss reply notifications", error);
-      }
-    }
-    return;
-  }
-  if (viewing(notice.sessionId)) return;
+export function showReplyNotice(notice: ReplyNotice): void {
+  if (!inDesktopApp() || !canNotify() || Notification.permission !== "granted" || viewing(notice.sessionId)) return;
   const shown = new Notification(notice.title, { body: notice.body, tag: notice.sessionId });
   shown.onclick = () => {
     shown.close();
@@ -166,16 +143,18 @@ export async function showReplyNotice(notice: ReplyNotice): Promise<void> {
   };
 }
 
+const browserNote = "Get a notification when a reply arrives.";
 const failureNote = "Couldn't update notifications. Try again.";
 
 export function notificationPrompt(): TemplateResult | typeof nothing {
   if (!canNotify() || (Notification.permission !== "default" && !failed) || localStorage.getItem(PROMPT_DISMISSED_KEY))
     return nothing;
+  const note = inDesktopApp()
+    ? html`Get a notification when ${brandName()} replies in a conversation you aren't viewing.`
+    : browserNote;
   return html`
     <div class="top-banner notify" role="status">
-      <span
-        >${failed ? failureNote : html`Get a notification when ${brandName()} replies in a conversation you aren't viewing.`}</span
-      >
+      <span>${failed ? failureNote : note}</span>
       <button class="top-banner-action" type="button" ?disabled=${Boolean(pending)} @click=${turnOnNotifications}>
         Turn on
       </button>
@@ -188,7 +167,9 @@ export function notificationsSettingsRow(): TemplateResult | typeof nothing {
   if (!permission()) return nothing;
   const install = homeScreenHint();
   if (!install && !offered()) return nothing;
-  let note: string | TemplateResult = "Get a notification when a reply lands in a conversation you aren't viewing.";
+  let note: string | TemplateResult = inDesktopApp()
+    ? "Get a notification when a reply lands in a conversation you aren't viewing."
+    : browserNote;
   let action: TemplateResult | typeof nothing = nothing;
   if (install) note = html`Add ${brandName()} to your Home Screen to get notifications.`;
   else {

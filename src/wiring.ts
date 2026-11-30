@@ -2495,7 +2495,7 @@ export function buildApp(
   });
   const pushSubject = URL.parse(config.publicWebUrl ?? "");
   const webPush =
-    pushSubject?.protocol === "https:"
+    pushSubject?.protocol === "https:" && pushSubject.hostname !== "localhost"
       ? createWebPush(pgArtifactMap.pool, deriveConnectorKey(config.connectorSecretKey, "web-push"), pushSubject.href)
       : undefined;
   watchReplyNotices({

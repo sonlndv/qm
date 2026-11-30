@@ -173,15 +173,17 @@ test("/me names another person in the directory as the teammate, skipping the as
   await built.directory.replace([]);
 });
 
-test("a browser subscription receives only the signed-in person's pushes and a gone endpoint is retired", async () => {
+test("a browser subscription receives only the signed-in person's pushes and retired endpoints stop receiving replies", async (t) => {
   const pool = createPgPool(config.databaseUrl!);
   const key = deriveConnectorKey(config.connectorSecretKey!, "web-push");
   const calls: string[] = [];
+  const errors = t.mock.method(console, "error", () => {});
   const push = createWebPush(pool, key, "https://qm.test", async (url, request) => {
     assert.equal(new Headers(request?.headers).get("content-encoding"), "aes128gcm");
     assert.ok(request?.body instanceof Uint8Array && request.body.byteLength <= 4096);
     calls.push(String(url));
-    return new Response(null, { status: 410 });
+    if (calls.length === 1) return new Response(`  BadJwtToken ${url}  `, { status: 403 });
+    return new Response(null, { status: String(url).endsWith("missing") ? 404 : 410 });
   });
   try {
     const at = await serve({ webPush: push });
@@ -216,8 +218,14 @@ test("a browser subscription receives only the signed-in person's pushes and a g
     assert.deepEqual(calls, []);
     const notices = new Map([[person, notice]]);
     await push.send(testTenant, notices);
+    const error = String(errors.mock.calls.at(-1)?.arguments[0]);
+    assert.ok(error.includes("https://push.example.com responded with HTTP 403 BadJwtToken [redacted]"));
+    assert.ok(!error.includes("/device"));
+    const missing = "https://push.example.com/missing";
+    await push.save(testTenant, person, { endpoint: missing, keys });
     await push.send(testTenant, notices);
-    assert.deepEqual(calls, [endpoint]);
+    await push.send(testTenant, notices);
+    assert.deepEqual(calls.sort(), [endpoint, endpoint, missing]);
   } finally {
     await pool.close();
   }

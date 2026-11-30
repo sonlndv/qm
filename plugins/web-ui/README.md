@@ -162,8 +162,8 @@ Below 860px the same build behaves like an app rather than a shrunken desktop:
 - **Reply notifications.** With the `web_notifications` flag, Settings → Chat → Notifications
   subscribes the browser to Web Push. Core sends each reply notice it already claims to the
   person's subscriptions and deletes ones the push service reports gone. iOS delivers push only to
-  an app added to the Home Screen; Safari tabs show that hint instead. Push needs an https
-  `PUBLIC_WEB_URL`, used as the VAPID contact. The desktop app keeps its own notifications.
+  an app added to the Home Screen; Safari tabs show that hint instead. Push uses `PUBLIC_WEB_URL` as its VAPID contact
+  and requires HTTPS and a hostname other than `localhost`. The desktop app keeps its own notifications.
 
 The phone-class breakpoint is one constant (`src/viewport.ts`, `PHONE_MAX_WIDTH`), shared by
 the CSS media queries, the composer, and the split canvas.
