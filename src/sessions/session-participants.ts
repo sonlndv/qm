@@ -207,33 +207,33 @@ export function createSessionParticipants({
       return rows.map((r) => r.principal_id as string);
     },
 
-    async claimReplyNotifications(tenant, sessionId, people, enqueuePush): Promise<ReplyNotificationClaim[]> {
+    async claimReplyNotifications(tenant, target, people, enqueuePush): Promise<ReplyNotificationClaim[]> {
       const audience = people === "everyone" ? null : [...new Set(people.flatMap((id) => [id, foldPrincipalId(id)]))];
       return forTenant(tenant).transaction(async (client) => {
         const { rows } = await client.query<Record<string, unknown>>(
-          `WITH reply AS (
-           SELECT e.seq, e.text, ${msOf("e.created_at")} AS at FROM items e
-            WHERE e.tenant_id = $3 AND e.session_id = $1 AND ${AGENT_REPLY_ITEM("e")}
-            ORDER BY e.seq DESC LIMIT 1
-         ), claimed AS (
-           UPDATE participants p SET notified_at = reply.at
-             FROM sessions s, reply
-            WHERE p.tenant_id = $3 AND s.tenant_id = p.tenant_id AND p.session_id = $1 AND s.id = p.session_id
+          `UPDATE participants p SET notified_at = reply.at
+             FROM sessions s
+             CROSS JOIN LATERAL (
+               SELECT e.seq, e.text, ${msOf("e.created_at")} AS at FROM items e
+                WHERE e.tenant_id = s.tenant_id AND e.session_id = s.id AND ${AGENT_REPLY_ITEM("e")}
+                ORDER BY e.seq DESC LIMIT 1
+             ) reply
+            WHERE p.tenant_id = $3 AND s.tenant_id = p.tenant_id AND s.id = p.session_id
+              AND ${typeof target === "string" ? "s.id = $1" : "s.thread_ref <> ALL($1::text[])"}
               AND s.parent_session_id IS NULL AND s.surface = 'web' AND ${LISTED_SIDE_CHAT}
               AND NOT starts_with(s.thread_ref, 'web:' || p.principal_id || ':app-edit:')
               AND ($2::text[] IS NULL OR p.principal_id = ANY($2::text[]) OR lower(p.principal_id) = ANY($2::text[]))
               AND reply.at > COALESCE(p.read_at, 0) AND reply.at > COALESCE(p.notified_at, 0)
-           RETURNING p.tenant_id, p.principal_id, COALESCE(p.title, s.title) AS title, reply.seq
-         )
-         SELECT c.principal_id, c.title, c.seq, COALESCE(reply.text, '') AS text FROM claimed c, reply`,
-          [sessionId, audience, tenant.id],
+           RETURNING s.id, s.thread_ref, p.principal_id, COALESCE(p.title, s.title) AS title, reply.seq, reply.text`,
+          [typeof target === "string" ? target : target.exceptThreadRefs, audience, tenant.id],
         );
         const claims = rows.map((r) => ({
-          sessionId,
+          sessionId: r.id as string,
+          threadRef: r.thread_ref as string,
           seq: String(r.seq),
           principalId: r.principal_id as string,
           title: (r.title as string | null) ?? null,
-          text: r.text as string,
+          text: (r.text as string | null) ?? "",
         }));
         if (claims.length && enqueuePush) await enqueuePush(client, claims);
         return claims;

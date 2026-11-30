@@ -51,6 +51,7 @@ import {
   createSessionSyscalls,
   type SessionSyscallsFactory,
   sessionTreeWorking,
+  workingSessionThreadRefs,
   stoppableRoot,
 } from "./sessions/session-syscalls.ts";
 import {
@@ -682,7 +683,8 @@ export function buildApp(
   });
   const skillPacks = createSkillPackStore({ backing: artifactMap<SkillPack>("skill_packs") });
   const skillBundles = createSkillBundleStore({ backing: artifactMap<SkillBundle>("skill_bundles") });
-  const featureFlags = createFeatureFlagStore(artifactMap<FeatureFlagRecord>("feature_flags"));
+  const featureFlagRows = artifactMap<FeatureFlagRecord>("feature_flags");
+  const featureFlags = createFeatureFlagStore(featureFlagRows);
   const teams = createPostgresTeamStore(databaseUrl, featureFlags, scopeId("org", config.orgId));
   const decisions = createPostgresDecisionStore(databaseUrl);
   const slackKeyMaterial = config.connectorSecretKey ?? randomBytes(32);
@@ -2498,7 +2500,7 @@ export function buildApp(
     pushSubject?.protocol === "https:" && pushSubject.hostname !== "localhost"
       ? createWebPush(pgArtifactMap.pool, deriveConnectorKey(config.connectorSecretKey, "web-push"), pushSubject.href)
       : undefined;
-  watchReplyNotices({
+  const replyNotices = watchReplyNotices({
     bus: sessionStateBus,
     sessions,
     enqueuePush: webPush?.enqueue,
@@ -2595,6 +2597,16 @@ export function buildApp(
     () => advisoryLock.tryWithLock("session-return-sweep", sweepSessionReturns),
     1_000,
     { label: "session-returns", immediate: true },
+  );
+  const replyNoticeSweeper = createSweeper(
+    () =>
+      leaderLease.hold("reply-notices", () =>
+        claimThenBind(featureFlagRows.claimTenants, (_, tenant) =>
+          replyNotices.recover(tenant, () => workingSessionThreadRefs(sessions, runs, new Set())),
+        ),
+      ),
+    60_000,
+    { label: "reply-notices", immediate: true },
   );
   const runResultSweeper = createSweeper(
     () => advisoryLock.tryWithLock("run-result-sweep", () => runResultRecovery.sweep()),
@@ -3020,6 +3032,7 @@ export function buildApp(
       orphanedSignalSweeper.start();
       sessionReturnSweeper.start();
       runResultSweeper.start();
+      replyNoticeSweeper.start();
       approvalDeliverySweeper.start();
       webTranscriptSweeper.start();
       pushWorker = webPush?.work().catch(reportFailureAs("web push: start workers", undefined));
@@ -3059,6 +3072,7 @@ export function buildApp(
       orphanedSignalSweeper.stop(),
       sessionReturnSweeper.stop(),
       runResultSweeper.stop(),
+      replyNoticeSweeper.stop(),
       approvalDeliverySweeper.stop(),
       webTranscriptSweeper.stop(),
       pushWorker?.then(() => webPush?.stopWork()),

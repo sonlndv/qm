@@ -9,6 +9,7 @@ import type { SessionStateBus, SessionStateEvent } from "../src/runs/session-sta
 import { encodeWirePayload } from "../src/runs/postgres-session-state-bus.ts";
 import { createMemoryEventBus } from "../src/util/event-bus.ts";
 import type { ScopeId } from "../src/types.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { testRuns } from "./support/live-run.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { personalScope } from "../src/types.ts";
@@ -76,6 +77,29 @@ test("a reply already read, or in an app's edit chat, does not notify", async ()
   const appEdit = await cronReplyInto({}, `app-edit:${randomUUID()}`);
   await appEdit.reply("published");
   assert.deepEqual([...read.shown, ...appEdit.shown], []);
+});
+
+test("recovery emits missed replies once, skipping active chats and replies already read", async () => {
+  const sessions = createPostgresSessionStore(testDatabaseUrl());
+  const bus = createMemoryEventBus<SessionStateEvent>("test");
+  const notices: SessionStateEvent[] = [];
+  bus.subscribe((event) => void notices.push(event));
+  const { recover } = watchReplyNotices({ sessions, bus, notifiable: async () => ["alice@example.com"] });
+  for (const label of ["first", "second", "working", "read"]) {
+    const session = await sessions.getOrCreateByThread(`web:${label}`, "dm", SCOPE, undefined, "web");
+    await sessions.addParticipant(session.id, "alice@example.com");
+    await sessions.appendDelivery(
+      { sessionId: session.id, turnId: randomUUID() },
+      { kind: "AgentMessage", text: label },
+    );
+    if (label === "read") await sessions.updateParticipantView(session.id, "alice@example.com", { readAt: Date.now() });
+  }
+  const working = async () => new Set(["web:working"]);
+  await Promise.all([recover(testTenant, working), recover(testTenant, working)]);
+  assert.deepEqual(notices.map((event) => [event.threadRef, event.notice?.body]).sort(), [
+    ["web:first", "first"],
+    ["web:second", "second"],
+  ]);
 });
 
 test("long replies are cut to fit one session-state event on the Postgres bus", () => {

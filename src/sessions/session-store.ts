@@ -514,7 +514,7 @@ export interface SessionStore {
 
   claimReplyNotifications(
     tenant: Tenant,
-    sessionId: string,
+    target: string | { exceptThreadRefs: readonly string[] },
     people: readonly string[] | "everyone",
     enqueuePush?: EnqueueReplyPush,
   ): Promise<ReplyNotificationClaim[]>;
@@ -524,6 +524,7 @@ export type EnqueueReplyPush = (client: PoolClient, claims: ReplyNotificationCla
 
 export interface ReplyNotificationClaim {
   sessionId: string;
+  threadRef: string;
   seq: string;
   principalId: string;
   title: string | null;

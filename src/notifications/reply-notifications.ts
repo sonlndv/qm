@@ -52,28 +52,35 @@ export function watchReplyNotices(deps: {
   sessions: Pick<SessionStore, "claimReplyNotifications">;
   enqueuePush?: EnqueueReplyPush | undefined;
   notifiable: () => Promise<readonly string[] | "everyone">;
-}): () => void {
-  const notify = async (event: SessionStateEvent, tenant?: Tenant): Promise<void> => {
-    if (!tenant || !NOTIFYING_STATES.has(event.state) || !event.sessionId) return;
+}) {
+  const notify = async (tenant: Tenant, target: string | (() => Promise<ReadonlySet<string>>)): Promise<void> => {
     const people = await deps.notifiable();
     if (people !== "everyone" && !people.length) return;
-    const sessionId = event.sessionId;
-    const claims = await deps.sessions.claimReplyNotifications(tenant, sessionId, people, deps.enqueuePush);
-    for (const claim of claims) {
-      const notice = replyNotice(sessionId, claim.title, claim.text);
+    const claims = await deps.sessions.claimReplyNotifications(
+      tenant,
+      typeof target === "string" ? target : { exceptThreadRefs: [...(await target())] },
+      people,
+      deps.enqueuePush,
+    );
+    for (const { sessionId, threadRef, principalId, title, text } of claims) {
       deps.bus.emit({
-        threadRef: event.threadRef,
+        threadRef,
         sessionId,
-        participants: [claim.principalId],
+        participants: [principalId],
         state: "notify",
-        notice,
+        notice: replyNotice(sessionId, title, text),
         at: Date.now(),
       });
     }
   };
-  return deps.bus.subscribe((event, tenant) =>
-    notify(event, tenant).catch((error: unknown) =>
-      reportFailure("notifications: claim reply notices", error, `session=${event.sessionId ?? event.threadRef}`),
-    ),
-  );
+  const unsubscribe = deps.bus.subscribe((event, tenant) => {
+    if (tenant && NOTIFYING_STATES.has(event.state) && event.sessionId)
+      return notify(tenant, event.sessionId).catch((error: unknown) =>
+        reportFailure("notifications: claim reply notices", error, `session=${event.sessionId}`),
+      );
+  });
+  return {
+    unsubscribe,
+    recover: (tenant: Tenant, working: () => Promise<ReadonlySet<string>>) => notify(tenant, working),
+  };
 }
