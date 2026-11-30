@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { createServer as createHttpServer, request } from "node:http";
 import { readFileSync } from "node:fs";
 import { gunzipSync, gzipSync } from "node:zlib";
+import { runInNewContext } from "node:vm";
 import { Readable } from "node:stream";
 import type { AddressInfo } from "node:net";
 import { createServer } from "../src/api/server.ts";
@@ -44,6 +45,8 @@ const release = releaseFiles({
   "assets/app-Aa1.js.gz": gzipSync(Buffer.from(asset)),
 });
 const env = {
+  AUTH_BROKER_UPSTREAM: "https://broker.test",
+  AUTH_BROKER_PREFIX: "/settings/idp",
   WEB_UI_ANALYTICS: JSON.stringify({ module: "https://cdn.example.com/a.js", connect: ["https://events.example.com"] }),
   SENTRY_BROWSER_DSN: "https://public@errors.example.com/1",
 };
@@ -133,6 +136,40 @@ test("each live release serves distinct worker bytes that browsers revalidate", 
   assert.ok(initial.body.includes("release-a1"));
   assert.ok(updated.body.includes("release-b2"));
   assert.notDeepEqual(initial.body, updated.body);
+});
+
+test("only app pages get the offline shell", async () => {
+  const listeners = new EventTarget();
+  runInNewContext((await raw("/sw.js")).body.toString(), {
+    URL,
+    self: Object.assign(listeners, { location: new URL(frontBase) }),
+    fetch: () => Promise.reject(new TypeError("offline")),
+    caches: { match: async () => "cached shell" },
+  });
+  const pages = ["/s/thread", "/bots/bot", "/settings/users"];
+  const other = [
+    "/healthz",
+    "/readyz",
+    "/me",
+    "/auth/login",
+    "/share/internal/token",
+    "/settings/idp/verify",
+    "/icon-180.png",
+  ];
+  for (const path of [...pages, ...other]) {
+    const isPage = pages.includes(path);
+    let response: Promise<string> | undefined;
+    listeners.dispatchEvent(
+      Object.assign(new Event("fetch"), {
+        request: { url: frontBase + path, method: "GET", mode: "navigate", headers: new Headers() },
+        respondWith(result: Promise<string>) {
+          response = result;
+        },
+      }),
+    );
+    assert.equal(await response, isPage ? "cached shell" : undefined, path);
+    assert.equal((await raw(path)).headers["x-qm-release"], isPage ? "release-a1" : undefined, path);
+  }
 });
 
 test("the app-edit page may be framed by its own app's subdomain only", async () => {

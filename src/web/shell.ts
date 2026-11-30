@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
+import { authBrokerMount, WEB_PAGE_ROOTS } from "../../plugins/chassis/src/web-pages.ts";
 import { analyticsHookConfig } from "../../plugins/chassis/src/analytics-config.ts";
 import { browserErrorConfig } from "../../plugins/chassis/src/browser-error-config.ts";
 import { injectBranding, type OrgBranding } from "../../plugins/chassis/src/branding.ts";
@@ -140,6 +141,7 @@ export function createWebShell(
   releases: WebReleases = bundledReleases(webReleaseStore(config)),
 ): WebShell {
   const csp = spaCsp(env, "'self'");
+  const { paths: brokerPaths } = authBrokerMount(env);
   const appsDomain = (config.deployAppsDomain ?? "").toLowerCase();
   const security = (headers: Record<string, string>, policy = csp): Record<string, string> => ({
     ...headers,
@@ -187,7 +189,10 @@ export function createWebShell(
         res,
         200,
         headers,
-        template.replace('"__QM_RELEASE__"', () => JSON.stringify(release)),
+        template
+          .replace('"__QM_RELEASE__"', () => JSON.stringify(release))
+          .replace('["__QM_PAGE_ROOTS__"]', () => JSON.stringify(WEB_PAGE_ROOTS))
+          .replace('["__QM_BROKER_PATHS__"]', () => JSON.stringify(brokerPaths)),
       );
     } catch (error) {
       unavailable(res, "sw.js", error);
@@ -204,7 +209,8 @@ export function createWebShell(
     const rel = posix.normalize(decoded).replace(/^\/+/, "");
     if (rel === ".." || rel.startsWith("../") || rel.includes("\\")) return json(res, 403, { error: "forbidden" });
     if (rel.includes("\0")) return json(res, 404, { error: "not_found" });
-    if (!extname(rel) || rel === "index.html") return document(res, csp);
+    if (urlPath === "/index.html" || WEB_PAGE_ROOTS.includes(urlPath.split("/")[1]!)) return document(res, csp);
+    if (!extname(rel)) return json(res, 404, { error: "not_found" });
     let found: Awaited<ReturnType<WebReleases["file"]>>;
     try {
       found = await releases.file(rel, gzipAccepted(res.req));
@@ -253,7 +259,8 @@ export function createWebShell(
     async serve(req, res) {
       const url = new URL(req.url ?? "/", "http://localhost");
       const path = url.pathname;
-      if (req.method !== "GET" || path.startsWith("/api/")) return json(res, 404, { error: "not found" });
+      if (req.method !== "GET" || path.startsWith("/api/") || brokerPaths.includes(path))
+        return json(res, 404, { error: "not found" });
       if (path === "/manifest.webmanifest") return manifest(res);
       if (path === "/sw.js") return serviceWorker(res);
       const slug = (url.searchParams.get("slug") ?? "").toLowerCase();

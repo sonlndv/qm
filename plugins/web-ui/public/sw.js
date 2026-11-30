@@ -1,6 +1,8 @@
 const release = "__QM_RELEASE__";
 const cachePrefix = "qm-shell-";
 const cacheName = cachePrefix + release;
+const pageRoots = ["__QM_PAGE_ROOTS__"];
+const brokerPaths = ["__QM_BROKER_PATHS__"];
 const startupAssets = ["__QM_ASSETS__"];
 
 async function installShell() {
@@ -42,16 +44,20 @@ async function asset(request) {
   return (await caches.match(request, { cacheName })) ?? fetch(request);
 }
 
-function appOwned({ origin, pathname }) {
-  return origin === self.location.origin && !["api", "v1", "auth", "d", "share"].includes(pathname.split("/")[1]);
+function appPage({ origin, pathname }) {
+  return (
+    origin === self.location.origin &&
+    !brokerPaths.includes(pathname) &&
+    (pathname === "/" || pathname === "/index.html" || pageRoots.includes(pathname.split("/")[1]))
+  );
 }
 
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   const url = new URL(request.url);
-  if (!appOwned(url) || request.method !== "GET" || request.headers.has("range")) return;
+  if (url.origin !== self.location.origin || request.method !== "GET" || request.headers.has("range")) return;
   if (url.pathname.startsWith("/assets/")) event.respondWith(asset(request));
-  else if (request.mode === "navigate") event.respondWith(navigate(request));
+  else if (request.mode === "navigate" && appPage(url)) event.respondWith(navigate(request));
 });
 
 self.addEventListener("push", (event) => {
@@ -63,7 +69,7 @@ async function openReply(sessionId) {
   const url = new URL("/", self.location.origin);
   if (sessionId) url.searchParams.set("session", sessionId);
   const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-  const client = windows.find((win) => win.frameType !== "nested" && appOwned(new URL(win.url)));
+  const client = windows.find((win) => win.frameType !== "nested" && appPage(new URL(win.url)));
   if (client) {
     await client.focus().catch((error) => console.warn("Unable to focus reply window", error));
     try {

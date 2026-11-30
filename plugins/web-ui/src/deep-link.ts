@@ -1,3 +1,4 @@
+import { WEB_VIEW_ALIASES } from "../../chassis/src/web-pages.ts";
 import { messageLinkSeq } from "./message-link.ts";
 
 export const UI_BASE = ((import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? "/").replace(
@@ -49,15 +50,10 @@ export function parseDeepLink(
   if (pathView === "projects") {
     projectItem = projectKind ? decodeSegment(segments[2] ?? "") : decodeSegment(segments[1] ?? "");
   }
-  const sessionRoute = pathView === "s" || pathView === "c" || pathView === "sessions";
+  const alias = pathView && WEB_VIEW_ALIASES.get(pathView);
+  const sessionRoute = alias === "chats";
   const sessionSeg = sessionRoute ? decodeSegment(segments[1] ?? "") : null;
-  const viewFor = (): string | null => {
-    if (pathView === "projects") return "contexts";
-    if (pathView === "bots") return "personas";
-    if (sessionRoute) return "chats";
-    return pathView;
-  };
-  const requestedView = params.get("view") ?? viewFor();
+  const requestedView = params.get("view") ?? alias ?? pathView;
   let view = requestedView;
   if (view === "connectors") view = "keychain";
   const itemFor = (): string | null => {
