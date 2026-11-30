@@ -450,11 +450,13 @@ function retryBoot(): void {
 }
 
 function unreachableGate() {
+  const offline = navigator.onLine === false;
+  if (offline) window.addEventListener("online", retryBoot, { once: true });
   return gateShell(html`
-    <h1>We couldn't reach the assistant</h1>
-    <p class="signin-body">The service didn't respond. This is usually temporary.</p>
+    <h1>${offline ? "Your device is offline" : "We couldn't reach the assistant"}</h1>
+    <p class="signin-body">${offline ? "QM will try again when you reconnect." : "The service didn't respond. This is usually temporary."}</p>
     <button class="btn primary" type="button" @click=${retryBoot}>Try again</button>
-    <div class="hint">If this keeps happening, the core service may be down.</div>
+    ${offline ? nothing : html`<div class="hint">If this keeps happening, the core service may be down.</div>`}
   `);
 }
 
@@ -1203,6 +1205,11 @@ document.addEventListener("click", (e) => {
 
 export async function boot(): Promise<void> {
   if (new URLSearchParams(location.search).get("themeOnly") === "1") return;
+  window.removeEventListener("online", retryBoot);
+  if (navigator.onLine === false) {
+    renderAuthGate({ kind: "unreachable" });
+    return;
+  }
   captureConnectionReturn(location.href);
   captureSlackReturn(location.href);
   const params = new URLSearchParams(location.search);
