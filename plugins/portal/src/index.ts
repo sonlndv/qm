@@ -7,7 +7,7 @@ import {
 } from "./desktop-login.ts";
 import { createSurfaceConfigs } from "./surface-config.ts";
 import { INVITE_LOGIN_SCRIPT, INVITE_LOGIN_SCRIPT_HASH } from "./invite-login.ts";
-import { appsDomainLabel, isDnsLabel } from "../../chassis/src/dns-label.ts";
+import { appsDomainLabel, hostOfUrl, isDnsLabel } from "../../chassis/src/dns-label.ts";
 import { reportBackendError, withRequestContext } from "../../chassis/src/error-reporting.ts";
 import "./instrument.ts";
 import { provisionTrustedAdmin, selfServeWorkspace } from "./trusted-admin.ts";
@@ -125,7 +125,7 @@ const APPS_DOMAIN = process.env.PORTAL_APPS_DOMAIN || process.env.DEPLOY_APPS_DO
 const COOKIE_DOMAIN = process.env.PORTAL_COOKIE_DOMAIN || undefined;
 const STALE_COOKIE_DOMAIN =
   !COOKIE_DOMAIN && APPS_DOMAIN
-    ? derivedCookieDomain(hostOf(process.env.PUBLIC_WEB_URL ?? ""), APPS_DOMAIN)
+    ? derivedCookieDomain(hostOfUrl(process.env.PUBLIC_WEB_URL), APPS_DOMAIN)
     : undefined;
 const IS_PROD = process.env.NODE_ENV === "production";
 const SECURE_COOKIES = PUBLIC_URL.startsWith("https://");
@@ -404,14 +404,6 @@ const sameOriginRequest = (req: IncomingMessage) => sameOriginFor(req, ORIGIN);
 function wantsHtml(req: IncomingMessage): boolean {
   const accept = req.headers.accept;
   return typeof accept === "string" && accept.includes("text/html");
-}
-
-function hostOf(raw: string): string {
-  try {
-    return new URL(raw).hostname.toLowerCase();
-  } catch {
-    return "";
-  }
 }
 
 export function derivedCookieDomain(portalHost: string, appsDomain: string): string | undefined {
@@ -1576,7 +1568,7 @@ async function finishSignIn(
 export function bootChecks(): void {
   const problems: string[] = [...API_ALLOWED_ORIGINS.problems];
   for (const origin of API_ALLOWED_ORIGINS.origins) {
-    const host = hostOf(origin);
+    const host = hostOfUrl(origin);
     if (IS_PROD && !origin.startsWith("https://")) {
       problems.push(`PORTAL_API_ALLOWED_ORIGINS entry "${origin}" must use https in production`);
     }
@@ -1599,7 +1591,7 @@ export function bootChecks(): void {
     problems.push("PORTAL_LOCAL_AUTH_BYPASS requires a localhost, 127.0.0.1, or ::1 PUBLIC_WEB_URL");
   }
 
-  if (COOKIE_DOMAIN && !hostIsWithinDomain(hostOf(PUBLIC_URL), COOKIE_DOMAIN)) {
+  if (COOKIE_DOMAIN && !hostIsWithinDomain(hostOfUrl(PUBLIC_URL), COOKIE_DOMAIN)) {
     problems.push(`PORTAL_COOKIE_DOMAIN (${COOKIE_DOMAIN}) must cover PUBLIC_WEB_URL's host`);
   }
   if (APPS_DOMAIN && COOKIE_DOMAIN && !hostIsWithinDomain(APPS_DOMAIN, COOKIE_DOMAIN)) {

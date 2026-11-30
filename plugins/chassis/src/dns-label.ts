@@ -18,7 +18,7 @@ export function isAppHandleShape(handle: string): boolean {
   return handle.length >= APP_HANDLE_MIN && handle.length <= APP_HANDLE_MAX && LABEL_CHARS.test(handle);
 }
 
-function hostOfUrl(url: string | undefined): string {
+export function hostOfUrl(url: string | undefined): string {
   try {
     return url ? new URL(url).hostname.toLowerCase() : "";
   } catch {
