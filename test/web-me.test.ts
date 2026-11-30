@@ -1,5 +1,5 @@
 import "./support/auto-fake-sprites.ts";
-import { randomBytes, createECDH } from "node:crypto";
+import { randomBytes, randomUUID, createECDH } from "node:crypto";
 import { createPgPool } from "../src/persistence/pg-pool.ts";
 import { createWebPush } from "../src/notifications/web-push.ts";
 import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
@@ -173,18 +173,22 @@ test("/me names another person in the directory as the teammate, skipping the as
   await built.directory.replace([]);
 });
 
-test("a browser subscription receives only the signed-in person's pushes and retired endpoints stop receiving replies", async (t) => {
+test("a restarted core sends pending replies only to the signed-in person and retires expired subscriptions", async (t) => {
   const pool = createPgPool(config.databaseUrl!);
   const key = deriveConnectorKey(config.connectorSecretKey!, "web-push");
   const calls: string[] = [];
   const errors = t.mock.method(console, "error", () => {});
-  const push = createWebPush(pool, key, "https://qm.test", async (url, request) => {
-    assert.equal(new Headers(request?.headers).get("content-encoding"), "aes128gcm");
-    assert.ok(request?.body instanceof Uint8Array && request.body.byteLength <= 4096);
-    calls.push(String(url));
-    if (calls.length === 1) return new Response(`  BadJwtToken ${url}  `, { status: 403 });
-    return new Response(null, { status: String(url).endsWith("missing") ? 404 : 410 });
-  });
+  const push = createWebPush(pool, key, "https://qm.test");
+  const restart = () =>
+    createWebPush(pool, key, "https://qm.test", async (url, request) => {
+      assert.equal(new Headers(request?.headers).get("content-encoding"), "aes128gcm");
+      assert.ok(request?.body instanceof Uint8Array && request.body.byteLength <= 4096);
+      calls.push(String(url));
+      if (calls.length === 1) return new Response(null, { status: 503, headers: { "retry-after": "0" } });
+      if (calls.length === 2) return new Response(null, { status: 201 });
+      if (calls.length === 3) return new Response(`  BadJwtToken ${url}  `, { status: 403 });
+      return new Response(null, { status: String(url).endsWith("missing") ? 404 : 410 });
+    });
   try {
     const at = await serve({ webPush: push });
     const person = "push@example.com";
@@ -213,19 +217,39 @@ test("a browser subscription receives only the signed-in person's pushes and ret
       body: JSON.stringify({ person: "other", endpoint, keys }),
     });
     assert.equal(register.status, 200, await register.text());
-    const notice = { sessionId: "s", title: "t".repeat(4000), body: "é".repeat(4000) };
-    await push.send(testTenant, new Map([["other", notice]]));
+    const { sessions } = built;
+    const session = await sessions.getOrCreateByThread("web:push:inbox", "dm", personalScope(person), undefined, "web");
+    await sessions.addParticipant(session.id, person, "t".repeat(4000));
+    await sessions.addParticipant(session.id, "other");
+    const reply = async () =>
+      sessions.appendDelivery(
+        { sessionId: session.id, turnId: randomUUID() },
+        { kind: "AgentMessage", text: "é".repeat(4000) },
+      );
+    await reply();
+    await sessions.claimReplyNotifications(session.id, ["other"]);
+    await restart().drain();
     assert.deepEqual(calls, []);
-    const notices = new Map([[person, notice]]);
-    await push.send(testTenant, notices);
+    await sessions.claimReplyNotifications(session.id, [person]);
+    assert.deepEqual(await sessions.claimReplyNotifications(session.id, [person]), []);
+    await restart().drain();
+    await restart().drain();
+    await restart().drain();
+    assert.deepEqual(calls, [endpoint, endpoint]);
+    await reply();
+    await sessions.claimReplyNotifications(session.id, [person]);
+    await restart().drain();
     const error = String(errors.mock.calls.at(-1)?.arguments[0]);
-    assert.ok(error.includes("https://push.example.com responded with HTTP 403 BadJwtToken [redacted]"));
+    assert.ok(error.includes("https://push.example.com responded with HTTP 403 BadJwtToken [redacted]"), error);
     assert.ok(!error.includes("/device"));
     const missing = "https://push.example.com/missing";
     await push.save(testTenant, person, { endpoint: missing, keys });
-    await push.send(testTenant, notices);
-    await push.send(testTenant, notices);
-    assert.deepEqual(calls.sort(), [endpoint, endpoint, missing]);
+    for (let i = 0; i < 2; i++) {
+      await reply();
+      await sessions.claimReplyNotifications(session.id, [person]);
+      await restart().drain();
+    }
+    assert.deepEqual(calls.sort(), [endpoint, endpoint, endpoint, endpoint, missing]);
   } finally {
     await pool.close();
   }

@@ -1,7 +1,6 @@
 import { MAX_NOTIFY_PAYLOAD_BYTES } from "../persistence/postgres-notify-bus.ts";
 import type { SessionStateBus, SessionStateEvent } from "../runs/session-state-bus.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
-import type { Tenant } from "../tenants/context.ts";
 import type { FeatureFlagStore } from "../feature-flags.ts";
 import { scopeId } from "../types.ts";
 import { reportFailure } from "../util/errors.ts";
@@ -14,7 +13,6 @@ export interface ReplyNotice {
 
 const SESSION_EVENT_ENVELOPE_BYTES = 1_024;
 const REPLY_NOTICE_MAX_BYTES = MAX_NOTIFY_PAYLOAD_BYTES - SESSION_EVENT_ENVELOPE_BYTES;
-const UNTITLED = "New reply";
 const NOTIFYING_STATES = new Set<SessionStateEvent["state"]>(["idle", "awaiting_approval"]);
 
 const noticeBytes = (notice: ReplyNotice): number => Buffer.byteLength(JSON.stringify(notice), "utf8");
@@ -37,6 +35,10 @@ export function fitReplyNotice(notice: ReplyNotice, maxBytes = REPLY_NOTICE_MAX_
   return { ...notice, title, body: clip(notice.body, maxBytes - noticeBytes({ ...notice, title, body: "…" })) };
 }
 
+export function replyNotice(sessionId: string, title: string | null, text: string, maxBytes?: number): ReplyNotice {
+  return fitReplyNotice({ sessionId, title: title?.trim() || "New reply", body: text.trim() }, maxBytes);
+}
+
 export async function webNotificationsOn(
   deps: { featureFlags?: Pick<FeatureFlagStore, "enabled"> },
   person: string,
@@ -47,20 +49,16 @@ export async function webNotificationsOn(
 export function watchReplyNotices(deps: {
   bus: SessionStateBus;
   sessions: Pick<SessionStore, "claimReplyNotifications">;
-  push?: (tenant: Tenant, notices: ReadonlyMap<string, ReplyNotice>) => Promise<void>;
   notifiable: () => Promise<readonly string[] | "everyone">;
 }): () => void {
-  const notify = async (event: SessionStateEvent, tenant?: Tenant): Promise<void> => {
+  const notify = async (event: SessionStateEvent): Promise<void> => {
     if (!NOTIFYING_STATES.has(event.state) || !event.sessionId) return;
     const people = await deps.notifiable();
     if (people !== "everyone" && !people.length) return;
     const sessionId = event.sessionId;
     const claims = await deps.sessions.claimReplyNotifications(sessionId, people);
-    if (!claims.length) return;
-    const notices = new Map<string, ReplyNotice>();
     for (const claim of claims) {
-      const notice = fitReplyNotice({ sessionId, title: claim.title?.trim() || UNTITLED, body: claim.text.trim() });
-      notices.set(claim.principalId, notice);
+      const notice = replyNotice(sessionId, claim.title, claim.text);
       deps.bus.emit({
         threadRef: event.threadRef,
         sessionId,
@@ -70,12 +68,9 @@ export function watchReplyNotices(deps: {
         at: Date.now(),
       });
     }
-    if (!deps.push) return;
-    if (!tenant) throw new Error("Reply notices were claimed outside a tenant");
-    await deps.push(tenant, notices);
   };
-  return deps.bus.subscribe((event, tenant) =>
-    notify(event, tenant).catch((error: unknown) =>
+  return deps.bus.subscribe((event) =>
+    notify(event).catch((error: unknown) =>
       reportFailure("notifications: claim reply notices", error, `session=${event.sessionId ?? event.threadRef}`),
     ),
   );

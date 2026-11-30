@@ -2499,7 +2499,6 @@ export function buildApp(
       ? createWebPush(pgArtifactMap.pool, deriveConnectorKey(config.connectorSecretKey, "web-push"), pushSubject.href)
       : undefined;
   watchReplyNotices({
-    push: webPush?.send,
     bus: sessionStateBus,
     sessions,
     notifiable: () => enabledPeople(featureFlags, "web_notifications"),
@@ -2579,6 +2578,7 @@ export function buildApp(
           held: genericChatTurns.held,
         })
       : null;
+  const webPushSweeper = webPush && createSweeper(webPush.drain, 5_000, { label: "web push", immediate: true });
   const webTranscriptSweeper = createSweeper(() => deliveries.transcribeUndelivered("web"), 5_000, {
     label: "web transcripts",
   });
@@ -3021,6 +3021,7 @@ export function buildApp(
       runResultSweeper.start();
       approvalDeliverySweeper.start();
       webTranscriptSweeper.start();
+      webPushSweeper?.start();
       genericChatDelivery?.start();
     };
     if (backgroundStopping)
@@ -3059,6 +3060,7 @@ export function buildApp(
       runResultSweeper.stop(),
       approvalDeliverySweeper.stop(),
       webTranscriptSweeper.stop(),
+      webPushSweeper?.stop(),
       genericChatDelivery?.stop(),
       preemptionSweeper.stop(),
       worker.stopClaims(),

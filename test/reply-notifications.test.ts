@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { withWebTranscriptDeliveries } from "../src/delivery/web-transcript-delivery.ts";
-import { fitReplyNotice, watchReplyNotices, type ReplyNotice } from "../src/notifications/reply-notifications.ts";
+import { fitReplyNotice, watchReplyNotices } from "../src/notifications/reply-notifications.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import type { SessionStateBus, SessionStateEvent } from "../src/runs/session-state-bus.ts";
 import { encodeWirePayload } from "../src/runs/postgres-session-state-bus.ts";
@@ -11,7 +11,6 @@ import { createMemoryEventBus } from "../src/util/event-bus.ts";
 import type { ScopeId } from "../src/types.ts";
 import { testRuns } from "./support/live-run.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
-import { TEST_TENANT } from "./support/test-tenant-id.ts";
 import { personalScope } from "../src/types.ts";
 
 const SCOPE = personalScope("alice@example.com") as ScopeId;
@@ -29,16 +28,7 @@ async function cronReplyInto(viewers: { alice?: number; bob?: number }, thread =
   const shown: SessionStateEvent[] = [];
   bus.subscribe((event) => void (event.state === "notify" && shown.push(event)));
   const notifiable = async () => ["Alice@example.com"];
-  const pushed: [string, string, ReplyNotice][] = [];
-  for (let instance = 0; instance < 2; instance++)
-    watchReplyNotices({
-      bus,
-      sessions,
-      notifiable,
-      push: async (tenant, notices) => {
-        for (const [principal, notice] of notices) pushed.push([tenant.id, principal, notice]);
-      },
-    });
+  for (let instance = 0; instance < 2; instance++) watchReplyNotices({ bus, sessions, notifiable });
   const reply = async (text: string) => {
     await deliveries.enqueue({
       destination: { type: "web", target: threadRef, audienceScopeId: SCOPE },
@@ -55,11 +45,11 @@ async function cronReplyInto(viewers: { alice?: number; bob?: number }, thread =
     await deliveries.pending("web");
     await new Promise((resolve) => setTimeout(resolve, 200));
   };
-  return { session, shown, pushed, reply };
+  return { session, shown, reply };
 }
 
 test("a reply landing in a web chat notifies each unread participant with notifications on once, across instances", async () => {
-  const { session, shown, pushed, reply } = await cronReplyInto({});
+  const { session, shown, reply } = await cronReplyInto({});
   await reply("Standup in 10 minutes");
   assert.deepEqual(
     shown.map(({ participants, notice }) => ({ participants, notice })),
@@ -70,9 +60,6 @@ test("a reply landing in a web chat notifies each unread participant with notifi
       },
     ],
   );
-  assert.deepEqual(pushed, [
-    [TEST_TENANT, "alice@example.com", { sessionId: session.id, title: "Standups", body: "Standup in 10 minutes" }],
-  ]);
   await reply("Standup now");
   assert.deepEqual(
     shown.map(({ participants, notice }) => [participants, notice?.body]),

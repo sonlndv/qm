@@ -210,17 +210,24 @@ export function createSessionParticipants(
       const audience = people === "everyone" ? null : [...new Set(people.flatMap((id) => [id, foldPrincipalId(id)]))];
       const rows = await q(
         `WITH reply AS (
-           SELECT e.text, ${msOf("e.created_at")} AS at FROM items e
+           SELECT e.seq, e.text, ${msOf("e.created_at")} AS at FROM items e
             WHERE e.tenant_id = ${TENANT} AND e.session_id = $1 AND ${AGENT_REPLY_ITEM("e")}
             ORDER BY e.seq DESC LIMIT 1
+         ), claimed AS (
+           UPDATE participants p SET notified_at = reply.at
+             FROM sessions s, reply
+            WHERE p.tenant_id = ${TENANT} AND s.tenant_id = p.tenant_id AND p.session_id = $1 AND s.id = p.session_id
+              AND s.parent_session_id IS NULL AND s.surface = 'web' AND ${LISTED_SIDE_CHAT}
+              AND NOT starts_with(s.thread_ref, 'web:' || p.principal_id || ':app-edit:')
+              AND ($2::text[] IS NULL OR p.principal_id = ANY($2::text[]) OR lower(p.principal_id) = ANY($2::text[]))
+              AND reply.at > COALESCE(p.read_at, 0) AND reply.at > COALESCE(p.notified_at, 0)
+           RETURNING p.tenant_id, p.principal_id, COALESCE(p.title, s.title) AS title, reply.seq
+         ), queued AS (
+           INSERT INTO web_push_outbox (tenant_id, endpoint, person, session_id, seq, title)
+           SELECT c.tenant_id, sub.endpoint, c.principal_id, $1, c.seq, c.title FROM claimed c
+             JOIN web_push_subscriptions sub ON sub.tenant_id = c.tenant_id AND sub.person = c.principal_id
          )
-         UPDATE participants p SET notified_at = reply.at
-           FROM sessions s, reply
-          WHERE p.session_id = $1 AND s.id = p.session_id AND s.parent_session_id IS NULL AND s.surface = 'web' AND ${LISTED_SIDE_CHAT}
-            AND NOT starts_with(s.thread_ref, 'web:' || p.principal_id || ':app-edit:')
-            AND ($2::text[] IS NULL OR p.principal_id = ANY($2::text[]) OR lower(p.principal_id) = ANY($2::text[]))
-            AND reply.at > COALESCE(p.read_at, 0) AND reply.at > COALESCE(p.notified_at, 0)
-         RETURNING p.principal_id, COALESCE(p.title, s.title) AS title, COALESCE(reply.text, '') AS text`,
+         SELECT c.principal_id, c.title, COALESCE(reply.text, '') AS text FROM claimed c, reply`,
         [sessionId, audience],
       );
       return rows.map((r) => ({
