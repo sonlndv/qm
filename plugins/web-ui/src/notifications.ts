@@ -89,8 +89,9 @@ export async function stopPushOnSignOut(): Promise<void> {
 
 function onWorkerMessage(event: MessageEvent): void {
   const { data } = event;
-  if (event.source !== navigator.serviceWorker.controller || data?.type !== "qm:viewing-session") return;
-  event.ports[0]?.postMessage(viewing(data.sessionId));
+  if (event.source !== navigator.serviceWorker.controller || typeof data?.sessionId !== "string") return;
+  if (data.type === "qm:open-session") openConversation(data.sessionId);
+  else if (data.type === "qm:viewing-session") event.ports[0]?.postMessage(viewing(data.sessionId));
 }
 
 export function startNotifications(open: (sessionId: string) => void, opened: (sessionId: string) => boolean): void {
@@ -168,9 +169,9 @@ export function notificationsSettingsRow(): TemplateResult | typeof nothing {
   if (!can("notifications")) return nothing;
   const install = homeScreenHint();
   if (!install && !offered()) return nothing;
-  let note = "Get a notification when a reply lands in a conversation you aren't viewing.";
+  let note: string | TemplateResult = "Get a notification when a reply lands in a conversation you aren't viewing.";
   let action: TemplateResult | typeof nothing = nothing;
-  if (install) note = "Add QM to your Home Screen to get notifications.";
+  if (install) note = html`Add ${brandName()} to your Home Screen to get notifications.`;
   else {
     const enabled = on();
     if (failed) note = failureNote;

@@ -7,10 +7,12 @@ import { fitReplyNotice, watchReplyNotices, type ReplyNotice } from "../src/noti
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import type { SessionStateBus, SessionStateEvent } from "../src/runs/session-state-bus.ts";
 import { encodeWirePayload } from "../src/runs/postgres-session-state-bus.ts";
+import { withoutTenant } from "../src/tenants/context.ts";
 import { createMemoryEventBus } from "../src/util/event-bus.ts";
 import type { ScopeId } from "../src/types.ts";
 import { testRuns } from "./support/live-run.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { TEST_TENANT } from "./support/test-tenant-id.ts";
 import { personalScope } from "../src/types.ts";
 
 const SCOPE = personalScope("alice@example.com") as ScopeId;
@@ -28,16 +30,18 @@ async function cronReplyInto(viewers: { alice?: number; bob?: number }, thread =
   const shown: SessionStateEvent[] = [];
   bus.subscribe((event) => void (event.state === "notify" && shown.push(event)));
   const notifiable = async () => ["Alice@example.com"];
-  const pushed: [string, ReplyNotice][] = [];
+  const pushed: [string, string, ReplyNotice][] = [];
   for (let instance = 0; instance < 2; instance++)
-    watchReplyNotices({
-      bus,
-      sessions,
-      notifiable,
-      push: async (_tenant, notices) => {
-        pushed.push(...notices);
-      },
-    });
+    withoutTenant(() =>
+      watchReplyNotices({
+        bus,
+        sessions,
+        notifiable,
+        push: async (tenant, notices) => {
+          for (const [principal, notice] of notices) pushed.push([tenant.id, principal, notice]);
+        },
+      }),
+    );
   const reply = async (text: string) => {
     await deliveries.enqueue({
       destination: { type: "web", target: threadRef, audienceScopeId: SCOPE },
@@ -70,7 +74,7 @@ test("a reply landing in a web chat notifies each unread participant with notifi
     ],
   );
   assert.deepEqual(pushed, [
-    ["alice@example.com", { sessionId: session.id, title: "Standups", body: "Standup in 10 minutes" }],
+    [TEST_TENANT, "alice@example.com", { sessionId: session.id, title: "Standups", body: "Standup in 10 minutes" }],
   ]);
   await reply("Standup now");
   assert.deepEqual(

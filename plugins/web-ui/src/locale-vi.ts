@@ -2492,7 +2492,7 @@ export const vi: Catalog = {
       "Tắt quyền đăng nhập của người đã rời đi và dừng hoặc lưu trữ những gì họ sở hữu. Cuộc trò chuyện, memory và tệp vẫn được giữ.",
     "Turn off auto-sync": "Tắt tự động đồng bộ",
     "Turn off": "Tắt",
-    "Add QM to your Home Screen to get notifications.": "Thêm QM vào Màn hình chính để nhận thông báo.",
+    "to your Home Screen to get notifications.": "vào Màn hình chính để nhận thông báo.",
     "Allow notifications in your device settings.": "Cho phép thông báo trong phần cài đặt của thiết bị.",
     "Couldn't update notifications. Try again.": "Không thể cập nhật thông báo. Hãy thử lại.",
     "Turn on": "Bật",

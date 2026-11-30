@@ -92,13 +92,14 @@ self.addEventListener("push", (event) => {
 });
 
 async function openReply(sessionId) {
-  const url = new URL("/", self.location.origin);
-  url.searchParams.set("session", sessionId);
   const [client] = await appWindows();
   if (client) {
     await client.focus();
-    if (await client.navigate(url.href)) return;
+    client.postMessage({ type: "qm:open-session", sessionId });
+    return;
   }
+  const url = new URL("/", self.location.origin);
+  url.searchParams.set("session", sessionId);
   await self.clients.openWindow(url.href);
 }
 

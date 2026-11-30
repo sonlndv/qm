@@ -1,7 +1,7 @@
 import { MAX_NOTIFY_PAYLOAD_BYTES } from "../persistence/postgres-notify-bus.ts";
 import type { SessionStateBus, SessionStateEvent } from "../runs/session-state-bus.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
-import type { Tenant } from "../tenants/context.ts";
+import { ambientTenant, type Tenant } from "../tenants/context.ts";
 import type { FeatureFlagStore } from "../feature-flags.ts";
 import { scopeId } from "../types.ts";
 import { reportFailure } from "../util/errors.ts";
@@ -50,7 +50,7 @@ export function watchReplyNotices(deps: {
   push?: (tenant: Tenant, notices: ReadonlyMap<string, ReplyNotice>) => Promise<void>;
   notifiable: () => Promise<readonly string[] | "everyone">;
 }): () => void {
-  const notify = async (event: SessionStateEvent, tenant?: Tenant): Promise<void> => {
+  const notify = async (event: SessionStateEvent): Promise<void> => {
     if (!NOTIFYING_STATES.has(event.state) || !event.sessionId) return;
     const people = await deps.notifiable();
     if (people !== "everyone" && !people.length) return;
@@ -70,10 +70,10 @@ export function watchReplyNotices(deps: {
         at: Date.now(),
       });
     }
-    if (tenant) await deps.push?.(tenant, notices);
+    await deps.push?.(ambientTenant(), notices);
   };
-  return deps.bus.subscribe((event, tenant) =>
-    notify(event, tenant).catch((error: unknown) =>
+  return deps.bus.subscribe((event) =>
+    notify(event).catch((error: unknown) =>
       reportFailure("notifications: claim reply notices", error, `session=${event.sessionId ?? event.threadRef}`),
     ),
   );
