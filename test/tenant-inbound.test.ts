@@ -115,5 +115,8 @@ describe("inbound tenant lookups", () => {
     assert.deepEqual(inboundKey(request("dep-1.apps.test:443"), gate, null, url), { by: "app_host", key: "dep-1" });
     assert.equal(inboundKey(request("dep-1.apps.test"), { deployAppsDomain: "apps.test" }, null, url), undefined);
     assert.equal(inboundKey(request(), gate, { route: { tenant: "none" }, params: {} }, url), undefined);
+    const parent = { deployAppsDomain: "example.test", deployGateSecret: "s", publicWebUrl: "https://qm.example.test" };
+    assert.equal(inboundKey(request("qm.example.test"), parent, null, url), undefined);
+    assert.deepEqual(inboundKey(request("dep-1.example.test"), parent, null, url), { by: "app_host", key: "dep-1" });
   });
 });

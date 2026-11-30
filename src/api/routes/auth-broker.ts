@@ -146,7 +146,7 @@ async function principalTenants(ctx: ApiCtx): Promise<void> {
 }
 
 async function appHostTenant(ctx: ApiCtx, host: string): Promise<string | undefined> {
-  const label = labelOfAppHost(host, ctx.deps.deployAppsDomain);
+  const label = labelOfAppHost(host, ctx.deps);
   return label && !label.includes(".") ? ctx.deps.directory.tenantForAppHost?.(label) : undefined;
 }
 

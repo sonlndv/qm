@@ -26,11 +26,11 @@ export function firstSegment(prefix: string): KeyedTenant["key"] {
 
 export function inboundKey(
   req: IncomingMessage,
-  gate: { deployAppsDomain?: string; deployGateSecret?: string },
+  gate: { deployAppsDomain?: string; deployGateSecret?: string; publicWebUrl?: string },
   found: { route: Pick<Route, "tenant">; params: Record<string, string> } | null,
   url: URL,
 ): InboundKey | undefined {
-  const slug = gate.deployGateSecret ? labelOfAppHost(req.headers.host, gate.deployAppsDomain) : undefined;
+  const slug = gate.deployGateSecret ? labelOfAppHost(req.headers.host, gate) : undefined;
   if (slug !== undefined) return { by: "app_host", key: slug };
   const keyed = found?.route.tenant;
   if (typeof keyed !== "object") return undefined;

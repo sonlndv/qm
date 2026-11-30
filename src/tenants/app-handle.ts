@@ -30,9 +30,13 @@ export function appAddressTakenError(label: string): string {
   return `the app address "${label}" is already taken by another workspace's app; choose a different app name`;
 }
 
-export function labelOfAppHost(host: string | undefined, appsDomain: string | undefined): string | undefined {
-  if (!appsDomain) return undefined;
+export function labelOfAppHost(
+  host: string | undefined,
+  gate: { deployAppsDomain?: string; publicWebUrl?: string },
+): string | undefined {
+  if (!gate.deployAppsDomain) return undefined;
   const bare = (host ?? "").split(":")[0]!.toLowerCase();
-  const suffix = `.${appsDomain.toLowerCase()}`;
+  if (gate.publicWebUrl && bare === new URL(gate.publicWebUrl).hostname.toLowerCase()) return undefined;
+  const suffix = `.${gate.deployAppsDomain.toLowerCase()}`;
   return bare.endsWith(suffix) ? bare.slice(0, -suffix.length) : undefined;
 }
