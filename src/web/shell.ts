@@ -212,20 +212,21 @@ export function createWebShell(
     const body = {
       name,
       short_name: name,
+      id: "/",
       start_url: "/",
       scope: "/",
       display: "standalone",
       orientation: "any",
       background_color: "#ffffff",
       theme_color: "#ffffff",
-      icons: [
-        {
-          src: env.PORTAL_FAVICON_SVG ? "/favicon.svg" : "/brand-mark.svg",
-          sizes: "any",
-          type: "image/svg+xml",
-          purpose: "any maskable",
-        },
-      ],
+      shortcuts: [{ name: "New chat", url: "/new?q=" }],
+      icons: env.PORTAL_FAVICON_SVG
+        ? [{ src: "/favicon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" }]
+        : [
+            { src: "/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
+            { src: "/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
+            { src: "/icon-maskable-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
+          ],
     };
     res.writeHead(200, { "content-type": "application/manifest+json; charset=utf-8", "cache-control": "no-cache" });
     res.end(JSON.stringify(body));
