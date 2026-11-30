@@ -114,7 +114,18 @@ const { vite, dom, close } = await browserEnv({
     if (path.startsWith("/api/directory/channels"))
       return json({ channels: [{ scopeId: "channel:C1", channelId: "C1", name: "eng-launch", isPrivate: false }] });
     if (path === "/api/contexts")
-      return json({ contexts: [{ scopeId: "personal:tester", kind: "personal", name: null, sessionCount: 0 }] });
+      return json({
+        contexts: [
+          { scopeId: "personal:tester", kind: "personal", name: null, sessionCount: 0 },
+          {
+            scopeId: "group:web-project-p1",
+            kind: "group",
+            name: null,
+            sessionCount: 0,
+            project: { id: "p1", name: "Engineering", ownerId: "tester", memberIds: ["tester"], members: [] },
+          },
+        ],
+      });
     if (path === "/api/sessions" && method === "POST")
       return json(
         { session: { id: "s-new", type: "dm", scopeId: "personal:tester", threadRef: "web:tester:new", createdAt: 1 } },
@@ -364,15 +375,14 @@ test("an owner pins the persona in a channel from its row", async () => {
   assert.equal(flash(main), "Pinned in #design.");
 });
 
-test("Add channel searches your Slack channels on the page and adds one with chat access", async () => {
+test("Add project or channel searches your projects and Slack channels and adds one with chat access", async () => {
   const { main } = await openPersonaPage("Ada");
-  button(main, "Add channel").click();
+  button(main, "Add project or channel").click();
   await settle();
   const input = searchFor(main, "eng");
   assert.equal(document.activeElement, input);
-  assert.equal(input.placeholder, "Search channels you're in");
   await settle();
-  assert.deepEqual(resultNames(main), ["eng-launch"]);
+  assert.deepEqual(resultNames(main), ["Engineering", "eng-launch"]);
   assert.equal(
     calls.some((c) => c.path.startsWith("/api/directory/resolve")),
     false,
@@ -384,10 +394,10 @@ test("Add channel searches your Slack channels on the page and adds one with cha
     access: [
       { scopeId: "personal:tester", role: "owner" },
       { scopeId: "channel:C9", role: "read" },
-      { scopeId: "channel:C1", role: "read" },
+      { scopeId: "group:web-project-p1", role: "read" },
     ],
   });
-  assert.equal(flash(main), "Added #eng-launch.");
+  assert.equal(flash(main), "Added Engineering.");
   assert.equal(document.querySelector("dialog"), null);
 
   let asked = "";
