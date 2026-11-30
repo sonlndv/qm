@@ -152,8 +152,18 @@ Below 860px the same build behaves like an app rather than a shrunken desktop:
   links are ≥44px; hover tooltips are suppressed on hoverless devices.
 - **Split canvas stays on the desk.** A phone never mounts the split layout and leaves the
   persisted desktop layout untouched.
-- **Installable.** `manifest.webmanifest` (named after the org's brand label), home-screen
-  icons, Apple meta, and theme colors — "Add to Home Screen" opens standalone at `/`.
+- **Installable.** `manifest.webmanifest` (named after the org's brand label), PNG home-screen
+  icons (180 for iOS, 192 and 512, plus a separate maskable 512 from `scripts/generate-icons.sh`),
+  a New chat shortcut, Apple meta, and theme colors — "Add to Home Screen" opens standalone at `/`.
+  An org that sets `PORTAL_FAVICON_SVG` keeps its SVG icon instead of QM's PNGs.
+- **Opens offline.** Core serves `/sw.js` stamped with the live release. The worker caches that
+  release's shell and startup assets, falls back to them only when the network is unreachable,
+  and drops other releases' caches when a new release activates.
+- **Reply notifications.** With the `web_notifications` flag, Settings → Chat → Notifications
+  subscribes the browser to Web Push. Core sends each reply notice it already claims to the
+  person's subscriptions and deletes ones the push service reports gone. iOS delivers push only to
+  an app added to the Home Screen; Safari tabs show that hint instead. Push needs an https
+  `PUBLIC_WEB_URL`, used as the VAPID contact. The desktop app keeps its own notifications.
 
 The phone-class breakpoint is one constant (`src/viewport.ts`, `PHONE_MAX_WIDTH`), shared by
 the CSS media queries, the composer, and the split canvas.
