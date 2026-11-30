@@ -153,10 +153,10 @@ export function hostDockerSocket(): { path: string; gid?: string } {
   return { path, ...(gid ? { gid } : {}) };
 }
 
-function requireDocker(): void {
+function requireDocker(): string {
   if (!which("docker")) die("docker not found on PATH (the docker target needs a running Docker daemon).");
   try {
-    capture("docker", ["version", "-f", "{{.Server.Version}}"]);
+    return capture("docker", ["version", "-f", "{{.Server.Version}}"]).trim();
   } catch {
     die("the Docker daemon is not reachable — start Docker (or OrbStack) and retry.");
   }
@@ -650,7 +650,11 @@ export async function dockerUp(
   opts: { sandboxDir?: string; buildFrom?: boolean; buildFromPath?: string; envFile?: string; dryRun?: boolean } = {},
 ): Promise<void> {
   requireFrontDoorPort(config);
-  if (!opts.dryRun) requireDocker();
+  if (!opts.dryRun) {
+    const engine = requireDocker();
+    if (localSandboxActive(config) && Number.parseInt(engine, 10) < 28)
+      die(`sandbox.backend "local" needs Docker Engine 28 or newer; this daemon is ${engine}.`);
+  }
   const resolvedLocalImage = localSandboxActive(config) ? localSandboxImage(config) : undefined;
   const ctx = buildCtx(config, configDir, {
     sandboxDir: opts.sandboxDir,
