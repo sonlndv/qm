@@ -7,7 +7,6 @@ import { fitReplyNotice, watchReplyNotices, type ReplyNotice } from "../src/noti
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import type { SessionStateBus, SessionStateEvent } from "../src/runs/session-state-bus.ts";
 import { encodeWirePayload } from "../src/runs/postgres-session-state-bus.ts";
-import { withoutTenant } from "../src/tenants/context.ts";
 import { createMemoryEventBus } from "../src/util/event-bus.ts";
 import type { ScopeId } from "../src/types.ts";
 import { testRuns } from "./support/live-run.ts";
@@ -32,16 +31,14 @@ async function cronReplyInto(viewers: { alice?: number; bob?: number }, thread =
   const notifiable = async () => ["Alice@example.com"];
   const pushed: [string, string, ReplyNotice][] = [];
   for (let instance = 0; instance < 2; instance++)
-    withoutTenant(() =>
-      watchReplyNotices({
-        bus,
-        sessions,
-        notifiable,
-        push: async (tenant, notices) => {
-          for (const [principal, notice] of notices) pushed.push([tenant.id, principal, notice]);
-        },
-      }),
-    );
+    watchReplyNotices({
+      bus,
+      sessions,
+      notifiable,
+      push: async (tenant, notices) => {
+        for (const [principal, notice] of notices) pushed.push([tenant.id, principal, notice]);
+      },
+    });
   const reply = async (text: string) => {
     await deliveries.enqueue({
       destination: { type: "web", target: threadRef, audienceScopeId: SCOPE },

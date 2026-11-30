@@ -1,11 +1,11 @@
 import { swallow } from "./errors.ts";
-import { boundTenant, isTenantId, withTenant } from "../tenants/context.ts";
+import { boundTenant, isTenantId, type Tenant, withTenant } from "../tenants/context.ts";
 
 export interface SubscribeOptions {
   onResync?: () => void | Promise<void>;
 }
 
-type Subscriber<T> = (event: T) => void | Promise<void>;
+type Subscriber<T> = (event: T, tenant?: Tenant) => void | Promise<void>;
 
 export interface EventBus<T> {
   emit(event: T): void;
@@ -23,7 +23,7 @@ function tenantOf(event: unknown): string | undefined {
   return isTenantId(id) ? id : undefined;
 }
 
-function isolate(context: string, tenant: string | undefined, fn: () => void | Promise<void>): void {
+function isolate(context: string, tenant: string | undefined, fn: (token?: Tenant) => void | Promise<void>): void {
   try {
     const result = tenant ? withTenant(tenant, fn) : fn();
     if (result) result.catch((e: unknown) => swallow(context, e));
@@ -39,7 +39,7 @@ export function createMemoryEventBus<T>(label: string): LocalEventBus<T> {
       const tenant = tenantOf(event);
       for (const sub of listeners) {
         if (sub.tenant && tenant && tenant !== sub.tenant) continue;
-        isolate(`${label} listener`, tenant ?? sub.tenant, () => sub.cb(event));
+        isolate(`${label} listener`, tenant ?? sub.tenant, (token) => sub.cb(event, token));
       }
     },
     subscribe(cb, opts = {}) {
