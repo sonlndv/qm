@@ -78,11 +78,17 @@ export function createWebPush(
         if (response.status === 404 || response.status === 410) expired.push(row);
         else if (!response.ok) {
           const url = new URL(endpoint);
-          let detail = (await response.text()).trim();
+          const failure = `Push service ${url.origin} responded with HTTP ${response.status}`;
+          let detail = await response.text().then(
+            (text) => text.trim(),
+            (error: unknown) => {
+              throw new Error(`${failure}; reading its body failed`, { cause: error });
+            },
+          );
           for (const secret of [endpoint, url.pathname + url.search, url.pathname, p256dh, auth]) {
             if (secret && secret !== "/") detail = detail.replaceAll(secret, "[redacted]");
           }
-          throw new Error(`Push service ${url.origin} responded with HTTP ${response.status} ${detail}`.trimEnd());
+          throw new Error(`${failure} ${detail}`.trimEnd());
         }
         await response.body?.cancel();
       };

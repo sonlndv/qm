@@ -28,7 +28,12 @@ export async function stopPushOnSignOut(): Promise<void> {
   if (!browserPush()) return;
   session++;
   try {
-    await unsubscribeFromPush();
+    const subscription = await currentSubscription();
+    if (!subscription) return;
+    subscribed = false;
+    localStorage.removeItem(PUSH_OWNER_KEY);
+    if (!(await subscription.unsubscribe())) throw new Error("Unable to unsubscribe from web push");
+    await api(subscriptionPath, { method: "DELETE", body: JSON.stringify({ endpoint: subscription.endpoint }) });
   } catch (error) {
     reportHandledError("sign out of web push", error);
   }
