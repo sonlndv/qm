@@ -10,7 +10,13 @@ import { shq } from "../util/shell.ts";
 import { nonInteractiveShellPrefix } from "./sandbox-env.ts";
 import { createExecProcessSessions, type ExecProcessIo } from "./exec-process-session.ts";
 import { createExecExport, createExecFileOps, posixJoin } from "./exec-file-ops.ts";
-import { dockerContainerNetworks, ensureDockerNetwork, spawnDockerExec, type DockerExec } from "./docker-exec.ts";
+import {
+  connectDockerNetwork,
+  dockerContainerNetworks,
+  ensureDockerNetwork,
+  spawnDockerExec,
+  type DockerExec,
+} from "./docker-exec.ts";
 import { ephemeralCredLinkScript } from "../credentials/resident-paths.ts";
 import { ephemeralCredLinkPaths } from "../credentials/resident-paths.ts";
 import { hashId, shortHash } from "../util/crypto.ts";
@@ -268,10 +274,7 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
   async function connectCore(net: string): Promise<void> {
     if (!opts.coreContainer) return;
     await preflight();
-    const r = await dexec(["network", "connect", net, opts.coreContainer]);
-    if (r.code !== 0 && !(await dockerContainerNetworks(dexec, opts.coreContainer))?.includes(net)) {
-      throw new Error(`docker network connect ${net} ${opts.coreContainer} failed: ${r.stderr.trim()}`);
-    }
+    await connectDockerNetwork(dexec, net, opts.coreContainer);
   }
 
   async function disconnectCore(net: string): Promise<void> {
