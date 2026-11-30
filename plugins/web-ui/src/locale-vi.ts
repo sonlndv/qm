@@ -367,7 +367,6 @@ export const vi: Catalog = {
     "channel name": "tên kênh",
     Channels: "Kênh",
     "Channels & messages": "Kênh & tin nhắn",
-    "Channels and groups": "Kênh và nhóm",
     "Channels, groups and teams are billed to the scope, not to a speaker. These rows plus the people above make up the org total.":
       "Kênh, nhóm và đội được tính chi phí theo phạm vi, không theo người nói. Các dòng này cộng với những người ở trên tạo thành tổng của tổ chức.",
     "Channels:": "Kênh:",
@@ -1455,7 +1454,6 @@ export const vi: Catalog = {
     "No bots yet. Create one to give QM a reusable role you can chat with anywhere.":
       "Chưa có bot nào. Tạo một bot để giao cho QM một vai trò dùng lại được, có thể trò chuyện ở bất cứ đâu.",
     "No built-in connectors are available.": "Không có kết nối tích hợp sẵn nào.",
-    "No channels or groups.": "Không có kênh hoặc nhóm nào.",
     "No command rules yet.": "Chưa có quy tắc lệnh nào.",
     "No connectors configured. Add one below to make it linkable in the web UI.":
       "Chưa cấu hình kết nối nào. Thêm một kết nối bên dưới để có thể liên kết trên giao diện web.",
@@ -1522,6 +1520,7 @@ export const vi: Catalog = {
       "Không sàng lọc theo mức bảo mật; sàng lọc bắt buộc của hệ thống vẫn áp dụng.",
     "No principal selected": "Chưa chọn đối tượng",
     "No projects match your search.": "Không có dự án nào khớp với tìm kiếm.",
+    "No projects or channels.": "Chưa có dự án hoặc kênh nào.",
     "No projects yet.": "Chưa có dự án nào.",
     "No readable messages in this conversation.": "Cuộc trò chuyện này không có tin nhắn nào đọc được.",
     "No remembered facts match this search.": "Không có thông tin đã ghi nhớ nào khớp với tìm kiếm.",
@@ -1777,6 +1776,7 @@ export const vi: Catalog = {
     "Project options": "Tùy chọn dự án",
     "Project settings": "Cài đặt dự án",
     Projects: "Dự án",
+    "Projects and channels": "Dự án và kênh",
     Prompt: "Prompt",
     Proposed: "Đã đề xuất",
     Protocol: "Giao thức",
