@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
-import { authBrokerMount, WEB_PAGE_ROOTS } from "../../plugins/chassis/src/web-pages.ts";
+import { authBrokerMount, classifyWebPath, WEB_PAGE_ROOTS } from "../../plugins/chassis/src/web-pages.ts";
 import { analyticsHookConfig } from "../../plugins/chassis/src/analytics-config.ts";
 import { browserErrorConfig } from "../../plugins/chassis/src/browser-error-config.ts";
 import { injectBranding, type OrgBranding } from "../../plugins/chassis/src/branding.ts";
@@ -194,6 +194,7 @@ export function createWebShell(
         headers,
         template
           .replace('"__QM_RELEASE__"', () => JSON.stringify(release))
+          .replace('"__QM_CLASSIFY_PATH__"', () => classifyWebPath.toString())
           .replace('["__QM_PAGE_ROOTS__"]', () => JSON.stringify(WEB_PAGE_ROOTS))
           .replace('["__QM_BROKER_PATHS__"]', () => JSON.stringify(brokerPaths)),
       );
@@ -203,16 +204,12 @@ export function createWebShell(
   }
 
   async function serveStatic(res: ServerResponse, urlPath: string): Promise<void> {
-    let decoded: string;
-    try {
-      decoded = decodeURIComponent(urlPath);
-    } catch {
-      return json(res, 400, { error: "bad_request" });
-    }
-    const rel = posix.normalize(decoded).replace(/^\/+/, "");
-    if (rel === ".." || rel.startsWith("../") || rel.includes("\\")) return json(res, 403, { error: "forbidden" });
-    if (rel.includes("\0")) return json(res, 404, { error: "not_found" });
-    if (urlPath === "/index.html" || WEB_PAGE_ROOTS.includes(urlPath.split("/")[1]!)) return document(res, csp);
+    const path = classifyWebPath(urlPath, WEB_PAGE_ROOTS, brokerPaths);
+    if (path === 200) return document(res, csp);
+    if (path === 400) return json(res, 400, { error: "bad_request" });
+    if (path === 403) return json(res, 403, { error: "forbidden" });
+    if (path === 404) return json(res, 404, { error: "not_found" });
+    const rel = posix.normalize(path).slice(1);
     if (!extname(rel)) return json(res, 404, { error: "not_found" });
     let found: Awaited<ReturnType<WebReleases["file"]>>;
     try {
@@ -269,7 +266,7 @@ export function createWebShell(
       const slug = (url.searchParams.get("slug") ?? "").toLowerCase();
       if ((path === "/app-edit" || path === "/app-share") && appsDomain && /^[a-z0-9-]{1,63}$/.test(slug))
         return document(res, spaCsp(env, `'self' ${slug}.${appsDomain}`));
-      return serveStatic(res, path === "/" ? "/index.html" : path);
+      return serveStatic(res, path);
     },
     async sharePage(res, status, transcript) {
       let template: string;

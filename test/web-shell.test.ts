@@ -165,6 +165,9 @@ test("only app pages get the offline shell", async () => {
     "/auth/login",
     "/share/internal/token",
     "/settings/idp/verify",
+    "/settings/%ZZ",
+    "/settings/%00",
+    "/settings/%5c",
     "/icon-180.png",
   ];
   for (const path of [...pages, ...other]) {

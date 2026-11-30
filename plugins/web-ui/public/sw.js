@@ -1,6 +1,7 @@
 const release = "__QM_RELEASE__";
 const cachePrefix = "qm-shell-";
 const cacheName = cachePrefix + release;
+const classifyWebPath = "__QM_CLASSIFY_PATH__";
 const pageRoots = ["__QM_PAGE_ROOTS__"];
 const brokerPaths = ["__QM_BROKER_PATHS__"];
 const startupAssets = ["__QM_ASSETS__"];
@@ -45,11 +46,7 @@ async function asset(request) {
 }
 
 function appPage({ origin, pathname }) {
-  return (
-    origin === self.location.origin &&
-    !brokerPaths.includes(pathname) &&
-    (pathname === "/" || pathname === "/index.html" || pageRoots.includes(pathname.split("/")[1]))
-  );
+  return origin === self.location.origin && classifyWebPath(pathname, pageRoots, brokerPaths) === 200;
 }
 
 self.addEventListener("fetch", (event) => {
