@@ -2488,7 +2488,7 @@ export const vi: Catalog = {
     Trust: "Tin cậy",
     "Trust tier": "Mức tin cậy",
     "Your device is offline": "Thiết bị của bạn đang ngoại tuyến",
-    "QM will try again when you reconnect.": "QM sẽ thử lại khi thiết bị có kết nối mạng.",
+    "will try again when you reconnect.": "sẽ thử lại khi thiết bị có kết nối mạng.",
     "Try again": "Thử lại",
     Tuesday: "Thứ ba",
     "Turn off a departed person's sign-in and stop or archive what they own. Conversations, memory and files stay.":

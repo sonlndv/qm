@@ -449,12 +449,13 @@ function retryBoot(): void {
   void bootSafely();
 }
 
-function unreachableGate() {
-  const offline = navigator.onLine === false;
+function unreachableGate(offline: boolean) {
   if (offline) window.addEventListener("online", retryBoot, { once: true });
   return gateShell(html`
     <h1>${offline ? "Your device is offline" : "We couldn't reach the assistant"}</h1>
-    <p class="signin-body">${offline ? "QM will try again when you reconnect." : "The service didn't respond. This is usually temporary."}</p>
+    <p class="signin-body">
+      ${offline ? html`${brandName()} will try again when you reconnect.` : "The service didn't respond. This is usually temporary."}
+    </p>
     <button class="btn primary" type="button" @click=${retryBoot}>Try again</button>
     ${offline ? nothing : html`<div class="hint">If this keeps happening, the core service may be down.</div>`}
   `);
@@ -510,7 +511,9 @@ function devGate(gate: { value?: string; error?: string; pending?: boolean }) {
 }
 
 export type AuthGate =
-  { kind: "portal" } | { kind: "unreachable" } | { kind: "dev"; value?: string; error?: string; pending?: boolean };
+  | { kind: "portal" }
+  | { kind: "unreachable"; offline?: boolean }
+  | { kind: "dev"; value?: string; error?: string; pending?: boolean };
 
 export function renderAuthGate(gate: AuthGate): void {
   stopAnalytics();
@@ -522,7 +525,7 @@ export function renderAuthGate(gate: AuthGate): void {
       case "portal":
         return portalGate();
       case "unreachable":
-        return unreachableGate();
+        return unreachableGate(gate.offline === true || navigator.onLine === false);
       default:
         return devGate(gate);
     }
@@ -1254,7 +1257,7 @@ export async function boot(): Promise<void> {
   try {
     r = await webFetch(withBase("/me"));
   } catch {
-    renderAuthGate({ kind: "unreachable" });
+    renderAuthGate({ kind: "unreachable", offline: true });
     return;
   }
   if (r.status === 401) {
