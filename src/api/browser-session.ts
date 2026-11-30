@@ -221,10 +221,10 @@ export function apiAlias(method: string, pathname: string): string | null {
 
 export function appHostRequest(
   req: IncomingMessage,
-  deps: Pick<ServerDeps, "deployAppsDomain" | "deployGateSecret">,
+  deps: Pick<ServerDeps, "deployAppsDomain" | "deployGateSecret" | "publicWebUrl">,
 ): boolean {
   if (req.headers["x-qm-app-host"] === "1") return true;
-  return !!deps.deployGateSecret && labelOfAppHost(req.headers.host, deps.deployAppsDomain) !== undefined;
+  return !!deps.deployGateSecret && labelOfAppHost(req.headers.host, deps) !== undefined;
 }
 
 export function sessionCookieTenant(req: IncomingMessage, secret: string, maxAgeSeconds: number): string | undefined {

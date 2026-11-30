@@ -813,7 +813,7 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
     sendJson(res, 503, { error: "unavailable", message: "app gateway is not configured" });
     return true;
   }
-  const label = labelOfAppHost(req.headers.host, appsDomain);
+  const label = labelOfAppHost(req.headers.host, deps);
   if (label === undefined) {
     if (!fromAppHost) return false;
     sendJson(res, 404, { error: "not_found" });

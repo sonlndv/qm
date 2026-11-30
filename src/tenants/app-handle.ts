@@ -1,5 +1,10 @@
 import { z } from "zod";
-import { APP_HANDLE_CHARS, DNS_LABEL_MAX, isAppHandleShape } from "../../plugins/chassis/src/dns-label.ts";
+import {
+  APP_HANDLE_CHARS,
+  DNS_LABEL_MAX,
+  appsDomainLabel,
+  isAppHandleShape,
+} from "../../plugins/chassis/src/dns-label.ts";
 
 const RESERVED_APP_HANDLES = ["auth", "slack", "mt", "www", "api", "docs", "apps", "admin"] as const;
 
@@ -30,9 +35,9 @@ export function appAddressTakenError(label: string): string {
   return `the app address "${label}" is already taken by another workspace's app; choose a different app name`;
 }
 
-export function labelOfAppHost(host: string | undefined, appsDomain: string | undefined): string | undefined {
-  if (!appsDomain) return undefined;
-  const bare = (host ?? "").split(":")[0]!.toLowerCase();
-  const suffix = `.${appsDomain.toLowerCase()}`;
-  return bare.endsWith(suffix) ? bare.slice(0, -suffix.length) : undefined;
+export function labelOfAppHost(
+  host: string | undefined,
+  gate: { deployAppsDomain?: string; publicWebUrl?: string },
+): string | undefined {
+  return appsDomainLabel(host, gate.deployAppsDomain, gate.publicWebUrl) || undefined;
 }
