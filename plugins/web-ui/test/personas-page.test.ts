@@ -312,7 +312,7 @@ test("a reader sees each part of the persona with nothing to add or remove", asy
     Skills: { actions: [], items: [] },
     Crons: { actions: ["New cron"], items: [] },
     Credentials: { actions: [], items: ["github"] },
-    "Channels and groups": { actions: [], items: ["#design"] },
+    "Projects and channels": { actions: [], items: ["#design"] },
     "Who has access": { actions: [], items: ["You"] },
     History: { actions: ["Show 3 versions"], items: [] },
   });
@@ -326,7 +326,7 @@ test("a channel or group with no name and no conversation here is named as the r
     { scopeId: "group:G7", role: "read", personasEnabled: true },
   ];
   const { main } = await openPersonaPage("Ada");
-  assert.deepEqual(sections(main)["Channels and groups"]!.items, ["Shared channel", "Group"]);
+  assert.deepEqual(sections(main)["Projects and channels"]!.items, ["Shared channel", "Group"]);
 });
 
 function searchFor(root: ParentNode, text: string): HTMLInputElement {
@@ -398,6 +398,7 @@ test("Add project or channel searches your projects and Slack channels and adds 
     ],
   });
   assert.equal(flash(main), "Added Engineering.");
+  assert.deepEqual(resultNames(main), []);
   assert.equal(document.querySelector("dialog"), null);
 
   let asked = "";
@@ -717,7 +718,7 @@ test("people and groups the Bots flag doesn't reach are marked with where an adm
   );
   assert.deepEqual(notes("org:acme"), [orgNote]);
   const channels = [...main.querySelectorAll(".persona-section")].find(
-    (section) => section.querySelector("h3")?.textContent?.trim() === "Channels and groups",
+    (section) => section.querySelector("h3")?.textContent?.trim() === "Projects and channels",
   )!;
   assert.equal(channels.querySelector(".persona-item .hint"), null);
   assert.equal(channels.querySelector(".permission-note")?.textContent?.trim(), orgNote);
