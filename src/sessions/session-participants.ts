@@ -1,4 +1,3 @@
-import { WEB_PUSH_TTL_SECONDS } from "../notifications/reply-notifications.ts";
 import { foldPrincipalId, rosterIds } from "../directory/person.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
 import { likeContains } from "../persistence/like.ts";
@@ -219,7 +218,7 @@ export function createSessionParticipants({
                JOIN participants p ON p.tenant_id = e.tenant_id AND p.session_id = e.session_id
                JOIN sessions s ON s.tenant_id = p.tenant_id AND s.id = p.session_id
               WHERE e.tenant_id = $3 AND ${AGENT_REPLY_ITEM("e")}
-                AND e.created_at > now() - $4 * interval '1 second'
+                AND e.created_at > $4::timestamptz
                 AND ${msOf("e.created_at")} > GREATEST(COALESCE(p.read_at, 0), COALESCE(p.notified_at, 0))
                 AND ${typeof target === "string" ? "s.id = $1" : "s.thread_ref <> ALL($1::text[])"}
                 AND s.parent_session_id IS NULL AND s.surface = 'web' AND ${LISTED_SIDE_CHAT}
@@ -238,7 +237,7 @@ export function createSessionParticipants({
             typeof target === "string" ? target : target.exceptThreadRefs,
             audience,
             tenant.id,
-            WEB_PUSH_TTL_SECONDS,
+            typeof target === "string" ? "-infinity" : target.since,
             typeof target === "string" ? null : target.limit,
           ],
         );

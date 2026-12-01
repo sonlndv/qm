@@ -9,6 +9,7 @@ import type { SessionStateBus, SessionStateEvent } from "../src/runs/session-sta
 import { encodeWirePayload } from "../src/runs/postgres-session-state-bus.ts";
 import { createMemoryEventBus } from "../src/util/event-bus.ts";
 import type { ScopeId } from "../src/types.ts";
+import { settle } from "./support/settle.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { testRuns } from "./support/live-run.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
@@ -102,6 +103,11 @@ test("recovery emits missed replies once, skipping active chats and replies alre
     ["web:first", "first"],
     ["web:second", "second"],
   ]);
+  const threadRef = "web:expired";
+  const session = await sessions.getByThread(threadRef);
+  bus.emit({ tenantId: testTenant.id, threadRef, sessionId: session!.id, state: "awaiting_approval", at: Date.now() });
+  await settle(async () => notices.some((event) => event.notice?.body === "expired"));
+  assert.equal(notices.at(-1)?.notice?.sessionId, session!.id);
 });
 
 test("long replies are cut to fit one session-state event on the Postgres bus", () => {

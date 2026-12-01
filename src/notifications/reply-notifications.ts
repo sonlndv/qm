@@ -59,7 +59,13 @@ export function watchReplyNotices(deps: {
     const people = await deps.notifiable();
     if (people !== "everyone" && !people.length) return;
     const batch =
-      typeof target === "string" ? target : { exceptThreadRefs: [...(await target())], limit: RECOVERY_BATCH_SIZE };
+      typeof target === "string"
+        ? target
+        : {
+            exceptThreadRefs: [...(await target())],
+            since: new Date(Date.now() - WEB_PUSH_TTL_SECONDS * 1000),
+            limit: RECOVERY_BATCH_SIZE,
+          };
     for (;;) {
       const claims = await deps.sessions.claimReplyNotifications(tenant, batch, people, deps.enqueuePush);
       for (const { sessionId, threadRef, principalId, title, text } of claims) {
