@@ -84,7 +84,7 @@ export function createWebPushJobs(
       reportFailure(
         "notifications: push expired undelivered",
         new Error("Notice deadline reached"),
-        `session=${sessionId} seq=${seq} subscription=${subscriptionId}`,
+        `tenant=${tenant.id} paused=${!row.serving} session=${sessionId} seq=${seq} subscription=${subscriptionId}`,
       );
       return;
     }

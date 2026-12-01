@@ -277,7 +277,9 @@ test("a replacement worker delivers after a crash and retires expired subscripti
     await reply();
     await claim();
     await owner.q("INSERT INTO tenants DEFAULT VALUES");
-    await owner.q(`UPDATE tenants SET settings = settings || '{"serving":false}' WHERE id = $1`, [testTenant.id]);
+    const pauseTenant = () =>
+      owner.q(`UPDATE tenants SET settings = settings || '{"serving":false}' WHERE id = $1`, [testTenant.id]);
+    await pauseTenant();
     await worker.open();
     await worker.work(built.featureFlags);
     const queue = "web-reply-push";
@@ -350,12 +352,13 @@ test("a replacement worker delivers after a crash and retires expired subscripti
     await settle(async () => (await pending()).some((job) => job.startAfter.getTime() > Date.now()));
     const [last] = await pending();
     assert.ok(last && last.startAfter.getTime() === last.data.deadline);
+    await pauseTenant();
     const clock = Date.now.bind(Date);
     t.mock.method(Date, "now", () => clock() + 29 * 86_400_000);
     await boss.update(queue, undefined, { id: last.id, startAfter: new Date() });
     const expired = () => errors.mock.calls.some((c) => String(c.arguments[0]).includes("push expired undelivered"));
     await settle(async () => expired());
-    assert.ok(expired());
+    assert.ok(errors.mock.calls.some((c) => String(c.arguments[0]).includes(`tenant=${testTenant.id} paused=true`)));
     assert.equal(calls.length, 8);
   } finally {
     await Promise.all([push.close(), worker.close(), boss.stop()]);
