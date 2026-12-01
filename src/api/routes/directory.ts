@@ -1,7 +1,6 @@
 import { isPrincipalType, PRINCIPAL_TYPES, scopeId, scopeLabel, personalScope } from "../../types.ts";
 import type { DirectoryMember } from "../../directory/directory-store.ts";
 import { canonicalPerson } from "../../directory/person.ts";
-import { personUserId } from "../../directory/person-refs.ts";
 import { cleanDisplayName } from "../../identity/user-store.ts";
 import { personLabel } from "../../identity/person-names.ts";
 import { sendJson } from "../http.ts";
@@ -40,7 +39,6 @@ async function canonicalPrincipal(ctx: ApiCtx): Promise<void> {
   return sendJson(res, 200, {
     principalId: id,
     canonicalId,
-    ...(deps.localBrowser && ctx.tenant ? { browserOwner: { userId: personUserId(id), tenant: ctx.tenant.id } } : {}),
     ...(label !== canonicalId ? { displayName: label } : {}),
     ...(user?.displayName ? { storedName: user.displayName } : {}),
   });

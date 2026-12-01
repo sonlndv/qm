@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createServer as http, type Server, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer as http, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
@@ -17,13 +17,10 @@ import { testConfig, TEST_CAPABILITY_SECRET } from "./support/test-config.ts";
 import { buildApp } from "./support/build-app.ts";
 import { personalScope } from "../src/types.ts";
 import { personUserId } from "../src/directory/person-refs.ts";
-import { signedHeaders, withSourceAuthNonce } from "../plugins/chassis/src/core-client.ts";
-import type { LocalBrowserOwner } from "../plugins/chassis/src/local-browser.ts";
-import { createCanonicalResolver } from "../plugins/portal/src/canonical.ts";
-import { TEST_TENANT } from "./support/test-tenant-id.ts";
-import { openSession, readCookie, seal } from "../plugins/portal/src/session.ts";
-import { localBrowserViewer } from "../plugins/portal/src/local-browser.ts";
-import { responseOnSocket, type UpgradeTarget } from "../plugins/chassis/src/websocket-relay.ts";
+import pg from "pg";
+import { ownerUrl, TEST_TENANT } from "./support/test-tenant.ts";
+import { testMigratedDatabaseUrl } from "./support/test-database.ts";
+import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
 
 const python = process.env.QM_BROWSER_QA_PYTHON;
 
@@ -42,45 +39,12 @@ test(
       });
       return `http://127.0.0.1:${(s.address() as AddressInfo).port}`;
     };
-    const key = randomBytes(32);
-    const cookie = (sub: string) =>
-      seal(
-        {
-          k: "session",
-          sub,
-          org: "qa",
-          iat: Math.floor(Date.now() / 1000),
-          exp: Math.floor(Date.now() / 1000) + 300,
-        },
-        key,
-      );
+    const reservation = http();
+    const portal = await listen(reservation);
+    const closed = once(reservation, "close");
+    reservation.close();
+    await closed;
     const signingSecret = "local-qa-ingress".repeat(3);
-    const canonical = createCanonicalResolver(async (sub) => {
-      const path = withSourceAuthNonce(`/v1/principals/${encodeURIComponent(sub)}/canonical`, signingSecret);
-      const response = await fetch(base + path, { headers: signedHeaders(signingSecret, "GET", path) });
-      assert.equal(response.status, 200);
-      const body = (await response.json()) as { canonicalId: string; browserOwner: LocalBrowserOwner };
-      return { id: body.canonicalId, browserOwner: body.browserOwner };
-    });
-    const view = async (req: IncomingMessage, res: ServerResponse, up?: UpgradeTarget) => {
-      const s = openSession(readCookie(req.headers.cookie, "portal_session"), key, Date.now(), "qa");
-      const person = s && (await canonical(s.sub));
-      return localBrowserViewer(
-        localBrowser,
-        req,
-        res,
-        new URL(req.url!, portal),
-        portal,
-        person && "browserOwner" in person ? person.browserOwner : undefined,
-        up,
-      );
-    };
-    const viewer = http((req, res) => void view(req, res));
-    viewer.on("upgrade", (req, socket, head) => {
-      const res = responseOnSocket(req, socket);
-      if (res) void view(req, res, { socket, head });
-    });
-    const portal = await listen(viewer);
     const model = "claude-opus-5";
     let expected = "",
       step = 0,
@@ -204,8 +168,10 @@ test(
     next.onclick=async()=>{const f=png.files[0];if(!f||!(new Uint8Array(await f.arrayBuffer())).slice(0,8).every((n,i)=>n===[137,80,78,71,13,10,26,10][i]))return;const label=agent.value+' '+f.name;document.querySelector('main').innerHTML='<h1>Ready for owner</h1><input id=reply style="position:fixed;left:10%;width:80%;top:15%;height:35%"><button id=confirm style="position:fixed;left:10%;width:80%;top:57%;height:30%">Confirm</button>';confirmButton();function confirmButton(){document.querySelector('#confirm').onclick=()=>{const s='Confirmed ${nonce} '+label+' '+reply.value;document.querySelector('main').textContent=s;fetch('/record',{method:'POST',body:s})}}};</script>`);
       }),
     );
+    const databaseUrl = testMigratedDatabaseUrl();
     const built = buildApp(
       testConfig({
+        databaseUrl,
         apiBaseUrl: "https://core.example.test",
         sandboxBackend: "local",
         localSandbox: { image: process.env.LOCAL_SANDBOX_IMAGE ?? "qm-sandbox-local:latest" },
@@ -221,7 +187,31 @@ test(
       }),
       { modelCredentialFetch: async () => new Response("unavailable", { status: 503 }) },
     );
-    const base = await listen(createServer(built.app, built));
+    const base = await listen(createServer(built.app, { ...built, ...browserSessionDeps, portalUrl: portal }));
+    const front = spawn(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `import {startServer} from './plugins/portal/src/index.ts'; await startServer({host:'127.0.0.1',port:${new URL(portal).port}})`,
+      ],
+      {
+        env: {
+          ...process.env,
+          CORE_API_URL: base,
+          CORE_ORG_ID: "default-org",
+          CORE_SIGNING_SECRET: signingSecret,
+          PUBLIC_WEB_URL: portal,
+          PORTAL_SESSION_SECRET: browserSessionDeps.portalSession.secret,
+          QM_LOCAL_BROWSER_DIR: dir,
+        },
+        stdio: ["ignore", "pipe", "inherit"],
+      },
+    );
+    t.after(() => front.kill());
+    for await (const line of createInterface({ input: front.stdout })) {
+      if (line.includes("public front door on")) break;
+    }
     const who = personalScope("U1");
     await built.config.setEgress(who, {
       allowedHosts: ["form.example.test"],
@@ -249,6 +239,18 @@ test(
     });
     const c = await verifyCapabilityToken(token, TEST_CAPABILITY_SECRET);
     assert.ok(c?.egress && c.sessionId, "private human turn gets a scoped local grant");
+    const owner = { cookie: browserSessionCookie(c.actorId, { t: TEST_TENANT }) };
+    const discoverUrl = `${portal}/api/sessions/${turn.sessionId}/computer/browser`;
+    const discover = async () => {
+      const response = await fetch(discoverUrl, { headers: owner });
+      assert.equal(response.status, 200);
+      return (await response.json()) as {
+        targets: { id: string; label: string; previewUrl: string; controlUrl: string }[];
+      };
+    };
+    assert.deepEqual(await discover(), { targets: [] });
+    assert.equal((await fetch(discoverUrl)).status, 401);
+    assert.equal((await fetch(`${discoverUrl}?scopeId=${who}`, { headers: owner })).status, 400);
     const png = join(dir, "practice.png");
     await writeFile(
       png,
@@ -297,12 +299,48 @@ test(
       assert.equal(r.status, 200, JSON.stringify(b));
       return b;
     };
+    assert.deepEqual(await discover(), { targets: [] });
+    const prefix = `${portal}/local-browser/${turn.sessionId}/`;
+    assert.equal((await fetch(prefix + "preview", { headers: owner })).status, 404);
     const { viewer: link } = await run();
-    const other = { cookie: "portal_session=" + cookie("unrelated") };
+    const {
+      targets: [target],
+    } = await discover();
+    assert.ok(target && target.label && target.id);
+    assert.equal(portal + target.controlUrl, prefix + "websockify");
+    assert.equal(portal + target.previewUrl, prefix + "preview");
+    const preview = async () => {
+      const r = await fetch(portal + target.previewUrl, { headers: owner });
+      assert.equal(r.status, 200);
+      assert.equal(r.headers.get("cache-control"), "no-store");
+      assert.equal(r.headers.get("content-type"), "image/jpeg");
+      const bytes = Buffer.from(await r.arrayBuffer());
+      assert.deepEqual([...bytes.subarray(0, 3)], [255, 216, 255]);
+      return bytes;
+    };
+    const blank = await preview();
+    const other = { cookie: browserSessionCookie("U2", { t: TEST_TENANT }) };
+    assert.equal((await fetch(discoverUrl, { headers: other })).status, 404);
+    assert.equal((await fetch(portal + target.previewUrl, { headers: other })).status, 404);
+    const tenant = randomUUID();
+    const db = new pg.Pool({ connectionString: ownerUrl(databaseUrl).toString() });
+    try {
+      await db.query("INSERT INTO tenants(id) VALUES ($1)", [tenant]);
+    } finally {
+      await db.end();
+    }
+    const wrongTenant = { cookie: browserSessionCookie(c.actorId, { t: tenant }) };
+    assert.equal((await fetch(discoverUrl, { headers: wrongTenant })).status, 404);
+    await built.sessions.addParticipant(c.sessionId, "U2");
+    assert.equal((await fetch(discoverUrl, { headers: owner })).status, 404);
+    assert.equal((await fetch(portal + target.previewUrl, { headers: owner })).status, 404);
+    assert.equal((await post()).status, 403);
+    await built.sessions.removeParticipant(c.sessionId, "U2");
     assert.equal((await fetch(link, { headers: other })).status, 404);
     for (const [headers, origin, status] of [
       [other, portal, 404],
-      [{ cookie: "portal_session=" + cookie(c.actorId) }, "https://other.example.test", 403],
+      [wrongTenant, portal, 404],
+      [owner, "https://other.example.test", 403],
     ] as const) {
       const denied = new WebSocket(link.replace("http:", "ws:") + "websockify", { origin, headers });
       const [, response] = await once(denied, "unexpected-response");
@@ -313,8 +351,9 @@ test(
       (await run("Open http://form.example.test/entry and fill in step one, then stop for the owner.")).answer,
       "Hand off",
     );
+    assert.notDeepEqual(await preview(), blank);
     const human = spawn(python!, ["scripts/local-browser/qa-human.py", link], {
-      env: { ...process.env, QA_COOKIE: cookie(c.actorId) },
+      env: { ...process.env, QA_COOKIE: owner.cookie.slice("portal_session=".length) },
       stdio: ["pipe", "pipe", "inherit"],
     });
     t.after(() => human.kill());
@@ -325,6 +364,14 @@ test(
       }),
     ]);
     assert.equal((await post("Competing driver")).status, 409);
+    await preview();
+    const competing = new WebSocket(portal.replace("http:", "ws:") + target.controlUrl, {
+      origin: portal,
+      headers: owner,
+    });
+    const [, conflict] = await once(competing, "unexpected-response");
+    assert.equal(conflict.statusCode, 409);
+    conflict.resume();
     human.stdin.end("\n");
     assert.equal((await once(human, "exit"))[0], 0);
     assert.equal(record, expected);

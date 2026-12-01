@@ -74,9 +74,9 @@ backfill is needed; existing jobs remain controllable by process ID. Interrupted
 
 ## Local Browser Use handoff (Linux)
 
-For a private human DM, an operator can pair one disposable browser with the person's stable user UUID (the UUID in their `personal:` scope), tenant UUID and QM session ID. Use that UUID, not a sign-in alias or display name. The person opens a portal link and controls the same Chromium tab the browse runner uses. This is not a cloud browser, a published app or the selected computer's root desktop. A second person cannot use the link; sharing an app or conversation does not grant browser control.
+Pair one disposable browser with the tenant UUID, QM session ID, and owner's stable user UUID (the UUID in their `personal:` scope). Do not use a sign-in alias or display name. The owner can preview and take control of the same Chromium display that QM uses. A shared conversation or shared app does not grant access.
 
-Run the worker under an unprivileged Linux account with working unprivileged user namespaces. It needs `bwrap`, `Xvnc` (TigerVNC), `socat`, Chromium with its sandbox **enabled**, Node, and the browse Python environment (`browser-use==0.12.9`, `playwright==1.64.0`, `aiohttp`, `websockify`). Install its Node dependency with `npm ci --prefix scripts/local-browser`. Install the [noVNC v1.6.0 source distribution](https://github.com/novnc/noVNC/releases/tag/v1.6.0) on the portal host. `QM_NOVNC_DIR` points to its trusted, read-only tree containing `vnc.html` (default `/usr/share/novnc`). The portal's content policy permits that release's bootstrap script, not arbitrary inline JavaScript.
+Run the worker as an unprivileged Linux user with working unprivileged user namespaces. Install `bwrap`, `Xvnc` (TigerVNC), ImageMagick's `import` with X11 support, `socat`, Chromium with its sandbox **enabled**, Node, and the browse Python environment (`browser-use==0.12.9`, `playwright==1.64.0`, `aiohttp`, `websockify`). Run `npm ci --prefix scripts/local-browser` for the worker's Node dependency. For the standalone viewer, install the [noVNC v1.6.0 source distribution](https://github.com/novnc/noVNC/releases/tag/v1.6.0) on the portal host. `QM_NOVNC_DIR` points to the trusted, read-only tree containing `vnc.html` (default `/usr/share/novnc`).
 
 Set `QM_LOCAL_BROWSER_DIR` on core and portal to the same private socket directory, mode `0700`. It must be accessible to the same service UID on one Linux host. Containerized core and portal require an explicit read-only bind mount of that directory. Do **not** mount it into the everyday agent computer, expose it on the network, or make it world-readable. A root core process does not make it safe to run the browser worker as root.
 
@@ -93,6 +93,8 @@ install -d -m 700 "$QM_LOCAL_BROWSER_DIR"
 
 To give the browser a specific file, add `--file /path/to/practice.png` at startup. Only that file is staged read-only at `/uploads/practice.png`; no workspace or home directory is mounted. The operator can interrupt the worker to end the session. Otherwise it ends when the opening grant expires. There is no saved browser profile, schema migration or automatic forwarding to another host. Hard-killed workers may leave stale sockets; remove only that worker's directory after confirming the process has exited.
 
+Ask QM to open the paired browser in its private chat. `GET /api/sessions/:id/computer/browser` returns `{"targets":[]}` until the worker has opened its display. Each active target has a string `id`, `label`, `previewUrl`, and `controlUrl`. The URLs are paths on the portal origin; use them as returned, with the owner's session cookie and no query parameters. A preview reads a fresh JPEG without taking control. Opening the control WebSocket gives one noVNC client exclusive input. Another viewer or QM gets HTTP 409 while a driver holds the lock. Closing the socket releases it. None of these requests starts a worker or falls back to a hosted service.
+
 For the synthetic handoff test, use a disposable Postgres database server (the test harness creates databases), the current QM local sandbox image, a Python venv with the dependencies above, and the installed noVNC distribution:
 
 ```bash
@@ -101,7 +103,7 @@ DATABASE_URL="$TEST_PG_URL" LOCAL_SANDBOX_IMAGE="$TEST_IMAGE" \
   node scripts/run-pg-tests.mjs --jobs 1 test/local-browser-live.test.ts
 ```
 
-The test runs a private QM turn, the actual Browser Use SDK, and a second Chromium acting as the signed-in viewer. Only a synthetic model and fixture site are used. It checks typing, a PNG upload, human input, the original page nonce after SDK resume, an unrelated account, cross-origin WebSockets, concurrent drivers, and approved versus blocked destinations.
+The test runs a private QM turn, the portal, the Browser Use SDK, and a second Chromium acting as the signed-in viewer. The model and form use synthetic data. It checks discovery before and after pairing, fresh previews, account and tenant isolation, refusal after adding a participant, takeover, and release. After a human submits the form, QM must read the original page nonce without navigating.
 
 ## Upgrade and rollback
 

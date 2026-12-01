@@ -28,12 +28,8 @@ import {
 import { createHash } from "node:crypto";
 import { createServer, METHODS, type IncomingMessage, type ServerResponse } from "node:http";
 import { failUpgrade, isWebSocketUpgrade, responseOnSocket } from "../../chassis/src/websocket-relay.ts";
-import { localBrowserViewer } from "./local-browser.ts";
-import {
-  localBrowserFromEnv,
-  type LocalBrowserConfig,
-  type LocalBrowserOwner,
-} from "../../chassis/src/local-browser.ts";
+import { localBrowserDiscoverySession, localBrowserViewer } from "./local-browser.ts";
+import { localBrowserFromEnv, type LocalBrowserConfig } from "../../chassis/src/local-browser.ts";
 import type { Duplex } from "node:stream";
 import { ADMIN_LOGIN_SCRIPT, ADMIN_LOGIN_SCRIPT_HASH, openAdminLogin } from "./admin-login.ts";
 import { LRUCache } from "lru-cache";
@@ -359,7 +355,6 @@ const canonicalPrincipal = createCanonicalResolver(async (sub, tenant) => {
     canonicalId?: unknown;
     displayName?: unknown;
     storedName?: unknown;
-    browserOwner?: LocalBrowserOwner;
   };
   const id = typeof body.canonicalId === "string" && body.canonicalId ? body.canonicalId : sub;
   const label = typeof body.displayName === "string" ? body.displayName.trim().slice(0, 200) : "";
@@ -367,7 +362,6 @@ const canonicalPrincipal = createCanonicalResolver(async (sub, tenant) => {
   const stored = typeof body.storedName === "string" && body.storedName.trim() !== "";
   return {
     id,
-    ...(body.browserOwner ? { browserOwner: body.browserOwner } : {}),
     ...(name ? { name } : {}),
     ...(stored ? { stored: true as const } : {}),
   };
@@ -885,7 +879,6 @@ async function handle(
   let session = cookieSession ?? currentSession(req);
   if (session && !cookieSession) setSession(res, sessionCookieSet(seal(session, sessionKey), session.sub));
   let staleSession: SessionClaims | null = null;
-  let viewerOwner: LocalBrowserOwner | undefined;
   if (session && (!pathname.startsWith("/auth/") || pathname.startsWith("/auth/impersonate"))) {
     const canonical = await canonicalPrincipal(session.sub, session.t);
     if (canonical instanceof IdentityRejected) {
@@ -896,7 +889,6 @@ async function handle(
       session = null;
     } else if (!canonical) return identityUnavailable(req, res);
     else {
-      viewerOwner = canonical.browserOwner;
       if (session.name && !canonical.stored && !canonical.stale)
         signedInNames.backfill(session.sub, session.name, session.t);
       const known = {
@@ -966,9 +958,11 @@ async function handle(
   if (/%2f|%5c|%2e%2e|\\|\x00/i.test(rawPath) || rawPath.includes("//") || pathname.includes("/..")) {
     return json(res, 400, { error: "bad_request", message: "illegal path" });
   }
-  if (pathname.startsWith("/local-browser/")) {
+  const discovery = localBrowserDiscoverySession(pathname);
+  if (discovery || (pathname.startsWith("/local-browser/") && (session || staleSession || browserUpgrade))) {
     if (staleSession) return identityUnavailable(req, res);
-    return localBrowserViewer(localBrowser, req, res, url, ORIGIN, session ? viewerOwner : undefined, browserUpgrade);
+    if (!session) return json(res, 401, { error: "sign in to open your browser" });
+    return localBrowserViewer(localBrowser, req, res, url, ORIGIN, CORE, discovery, browserUpgrade);
   }
 
   const passthrough = matchPublicPassthrough(method, pathname);

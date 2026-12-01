@@ -25,11 +25,11 @@ CAGE = ['bwrap', '--unshare-all', '--new-session', '--die-with-parent', '--clear
         '--ro-bind-try', '/etc/fonts', '/etc/fonts', '--ro-bind-try', '/etc/ssl/certs', '/etc/ssl/certs',
         '--chdir', '/home/guest']
 CHROME = '''set -eu
-mkdir -m 700 /tmp/.X11-unix
 Xvnc :1 -geometry 1280x800 -depth 24 -SecurityTypes None -rfbport -1 -rfbunixpath /io/view -nolisten tcp -localhost &
+xvnc=$!
 socat TCP-LISTEN:3128,bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:/proxy &
 socat UNIX-LISTEN:/io/cdp,fork TCP:127.0.0.1:9222 &
-while [ ! -S /tmp/.X11-unix/X1 ]; do sleep .05; done
+while [ ! -S /tmp/.X11-unix/X1 ]; do kill -0 "$xvnc" || exit 1; sleep .05; done
 exec chromium --no-first-run --no-default-browser-check --disable-background-networking --disable-sync --disable-component-update --disable-quic --user-data-dir=/tmp/profile --proxy-server=http://127.0.0.1:3128 '--proxy-bypass-list=<-loopback>' --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 --window-position=0,0 --window-size=1280,800 about:blank'''
 DRIVE = '''set -eu
 socat TCP-LISTEN:9222,bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:/cdp &
@@ -42,11 +42,10 @@ def digest(value):
 
 
 async def socket_ready(path, proc):
-    async with asyncio.timeout(20):
-        while not path.is_socket():
-            if proc.returncode is not None:
-                raise RuntimeError(f'local browser dependency exited with status {proc.returncode}')
-            await asyncio.sleep(.05)
+    while not path.is_socket():
+        if proc.returncode is not None:
+            raise RuntimeError(f'local browser dependency exited with status {proc.returncode}')
+        await asyncio.sleep(.05)
 
 
 async def stop(proc):
@@ -78,6 +77,8 @@ async def main(a):
     async with AsyncExitStack() as stack:
         stack.callback(shutil.rmtree, directory)
         private = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='qm-browser-')))
+        x11 = private / 'x11'
+        x11.mkdir()
         io = private / 'io'
         io.mkdir()
         files = private / 'uploads'
@@ -93,7 +94,7 @@ async def main(a):
         loop = asyncio.get_running_loop()
         for sig in [signal.SIGTERM, signal.SIGINT]:
             loop.add_signal_handler(sig, finished.set)
-        browser = None
+        display = ()
         policy = None
         token = None
         http = await stack.enter_async_context(ClientSession())
@@ -114,8 +115,28 @@ async def main(a):
             stack.push_async_callback(stop, p)
             return p
 
+        async def start_display(grant):
+            proxy = await child(shutil.which('node'), HERE/'egress.mjs', private/'proxy', a.egress_proxy,
+                                stdin=asyncio.subprocess.PIPE)
+            proxy.stdin.write(json.dumps({'token': grant['egressToken'], 'expires': grant['expires']}).encode() + b'\n')
+            await proxy.stdin.drain()
+            proxy.stdin.close()
+            await socket_ready(private/'proxy', proxy)
+            browser = await child(*CAGE, '--bind', io, '/io', '--ro-bind', private/'proxy', '/proxy',
+                                  '--bind', x11, '/tmp/.X11-unix', '--ro-bind', files, '/uploads',
+                                  '--setenv', 'DISPLAY', ':1', '/bin/sh', '-c', CHROME)
+            await socket_ready(io/'view', browser)
+            viewer = await child(Path(sys.executable).parent/'websockify', '--unix-listen', directory/'viewer.sock',
+                                 '--unix-target', io/'view', '--auth-plugin', 'driver_lock.Viewer', '--auth-source', lockfile,
+                                 env={**ENV, 'PYTHONPATH': str(HERE), 'PYTHONDONTWRITEBYTECODE': '1'})
+            await socket_ready(directory/'viewer.sock', viewer)
+            return proxy, browser, viewer
+
+        def display_ready():
+            return display and not finished.is_set() and all(p.returncode is None for p in display)
+
         async def run(req):
-            nonlocal browser, token, policy
+            nonlocal display, token, policy
             grant = await req.json()
             if grant['expires'] <= time.time() * 1000:
                 return web.json_response({'error': 'grant expired'}, status=403)
@@ -124,26 +145,22 @@ async def main(a):
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
                     return web.json_response({'error': 'human or agent already controls this browser; disconnect or finish first'}, status=409)
-                if browser and policy != grant['policy']:
+                if display and policy != grant['policy']:
                     finished.set()
                     return web.json_response({'error': 'egress policy changed; start a fresh worker'}, status=409)
-                if not browser:
-                    policy = grant['policy']
-                    loop.call_later(max(0, grant['expires'] / 1000 - time.time()), finished.set)
-                    proxy = await child(shutil.which('node'), HERE/'egress.mjs', private/'proxy', a.egress_proxy,
-                                        stdin=asyncio.subprocess.PIPE)
-                    proxy.stdin.write(json.dumps({'token': grant['egressToken'], 'expires': grant['expires']}).encode() + b'\n')
-                    await proxy.stdin.drain()
-                    proxy.stdin.close()
-                    await socket_ready(private/'proxy', proxy)
-                    browser = await child(*CAGE, '--bind', io, '/io', '--ro-bind', private/'proxy', '/proxy',
-                                          '--ro-bind', files, '/uploads', '--setenv', 'DISPLAY', ':1',
-                                          '/bin/sh', '-c', CHROME)
-                    await socket_ready(io/'view', browser)
-                    viewer = await child(Path(sys.executable).parent/'websockify', '--unix-listen', directory/'viewer.sock',
-                                         '--unix-target', io/'view', '--auth-plugin', 'driver_lock.Viewer', '--auth-source', lockfile,
-                                         env={**ENV, 'PYTHONPATH': str(HERE), 'PYTHONDONTWRITEBYTECODE': '1'})
-                    await socket_ready(directory/'viewer.sock', viewer)
+                if not display and not finished.is_set():
+                    lifetime = max(0, grant['expires'] / 1000 - time.time())
+                    loop.call_later(lifetime, finished.set)
+                    try:
+                        async with asyncio.timeout(lifetime):
+                            display = await start_display(grant)
+                            policy = grant['policy']
+                    finally:
+                        if not display:
+                            finished.set()
+                if not display_ready():
+                    finished.set()
+                    raise web.HTTPServiceUnavailable(text='local browser stopped')
                 if not grant.get('task'):
                     return web.json_response({'outcome': 'ready'})
                 token = grant['token']
@@ -177,10 +194,28 @@ async def main(a):
                     token = None
                     await stop(proc)
 
+        async def read_display(req):
+            if not display_ready():
+                raise web.HTTPNotFound()
+            if req.path == '/ready':
+                return web.Response(status=204)
+            proc = await asyncio.create_subprocess_exec(*CAGE, '--ro-bind', str(x11), '/tmp/.X11-unix',
+                '--setenv', 'DISPLAY', ':1', 'import', '-silent', '-window', 'root', 'jpeg:-',
+                env=ENV, stdout=asyncio.subprocess.PIPE, start_new_session=True)
+            try:
+                image, _ = await proc.communicate()
+                if proc.returncode or not image:
+                    raise web.HTTPBadGateway(text='display capture failed')
+                return web.Response(body=image, content_type='image/jpeg')
+            finally:
+                await stop(proc)
+
         app = web.Application()
         app.router.add_post('/run', run)
+        app.router.add_get('/ready', read_display)
+        app.router.add_get('/preview', read_display)
         stack.push_async_callback((await serve(app, directory/'agent.sock')).cleanup)
-        print(f'Waiting for QM session {sid}; viewer path /local-browser/{sid}/', flush=True)
+        print(f'Waiting for QM session {sid}', flush=True)
         await finished.wait()
 
 
