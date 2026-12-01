@@ -21,11 +21,7 @@ window.addEventListener("DOMContentLoaded", () => {
       background: var(--background, #f5f4f0); z-index: 100;
       -webkit-app-region: drag;
     }
-    html[data-qm-desktop="darwin"] .layout { height: calc(100dvh - 48px); }
-    html[data-qm-desktop="darwin"] .layout.bannered {
-      height: calc(100dvh - 86px - env(safe-area-inset-top));
-    }
-    html[data-qm-desktop="darwin"] .top-banner { top: 48px; }
+    html[data-qm-desktop="darwin"] #app:has(> .layout) { height: calc(100dvh - 48px); }
     html[data-qm-desktop="darwin"] header.top { top: 48px; }
     html[data-qm-desktop="darwin"] #app-view #main .admin-inner { margin-inline: 0; }
     @media (min-width: 901px) {
@@ -46,12 +42,13 @@ window.addEventListener("DOMContentLoaded", () => {
       html[data-qm-desktop="darwin"] .admin-sidebar { top: calc(48px + var(--header-total-h)); }
     }
     @media (max-width: 860px) {
-      html[data-qm-desktop="darwin"] .layout { top: 48px; }
+      html[data-qm-desktop="darwin"] #app:has(> .layout) { top: 48px; }
     }
     @media (min-width: 861px) {
       html[data-qm-desktop="darwin"]:has(.layout:not(.bannered)) body { padding-top: 0; }
       html[data-qm-desktop="darwin"]:has(.layout:not(.bannered)) body::before { display: none; }
-      html[data-qm-desktop="darwin"] .layout:not(.bannered) { height: 100dvh; --rail-w: 100px; }
+      html[data-qm-desktop="darwin"] #app:has(> .layout:not(.bannered)) { height: 100dvh; }
+      html[data-qm-desktop="darwin"] .layout:not(.bannered) { --rail-w: 100px; }
       html[data-qm-desktop="darwin"] .layout:not(.bannered) .sidebar { padding-top: 0; }
       html[data-qm-desktop="darwin"] .layout:not(.bannered) .brand {
         height: 56px; min-height: 56px; box-sizing: border-box; padding: 0 8px 0 92px;
