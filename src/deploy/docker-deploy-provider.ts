@@ -1,4 +1,5 @@
 import type { PublishedApp, AppVersion } from "./deploy-store.ts";
+import { LINUX_DESKTOP_ENTRYPOINT, privateDesktopHome } from "./linux-desktop.ts";
 import type { DeployEndpoint, DeployProvider } from "./deploy-provider.ts";
 import {
   connectDockerNetwork,
@@ -83,9 +84,10 @@ export function createDockerDeployProvider(opts: DockerDeployProviderOptions = {
   const checked = recentAppChecks();
   const network = (d: PublishedApp) => `${name(d)}-net`;
   const volume = (d: PublishedApp) => `${name(d)}-data`;
-  const must = async (args: string[], what: string): Promise<void> => {
+  const must = async (args: string[], what: string): Promise<string> => {
     const r = await dexec(args, RUN_TIMEOUT_MS);
     if (r.code !== 0) throw new Error(`${what} failed: ${r.stderr.trim()}`);
+    return r.stdout.trim();
   };
   const release = async (d: PublishedApp): Promise<void> => {
     await dexec(["rm", "-f", name(d)]);
@@ -99,10 +101,12 @@ export function createDockerDeployProvider(opts: DockerDeployProviderOptions = {
     profile: { managedScaleToZero: false, dataDir: APP_DATA_DIR },
 
     async apply(d: PublishedApp, version: AppVersion): Promise<DeployEndpoint> {
+      const desktop = version.entrypoint === LINUX_DESKTOP_ENTRYPOINT;
+      if (desktop && (!privateDesktopHome(d) || !version.env?.VIEWER_IDENTITY_KEY))
+        throw new Error("Linux desktop requires a private personal app and a configured signed app gateway");
       const net = await ensureDockerNetwork(dexec, network(d));
       await dexec(["rm", "-f", name(d)]);
-      const hostPort = opts.coreContainer ? undefined : allocPort(name(d));
-      const envArgs = Object.entries(version.env ?? {}).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
+      let hostPort = opts.coreContainer || desktop ? undefined : allocPort(name(d));
       try {
         await must(
           [
@@ -120,7 +124,7 @@ export function createDockerDeployProvider(opts: DockerDeployProviderOptions = {
             "--pids-limit",
             "256",
             "--cap-drop=CAP_NET_RAW",
-            ...(hostPort === undefined ? [] : ["-p", `127.0.0.1:${hostPort}:${APP_PORT}`]),
+            ...(opts.coreContainer ? [] : ["-p", `127.0.0.1:${hostPort ?? ""}:${APP_PORT}`]),
             "-v",
             `${volume(d)}:${APP_DATA_DIR}`,
             "-w",
@@ -129,8 +133,19 @@ export function createDockerDeployProvider(opts: DockerDeployProviderOptions = {
             `PORT=${APP_PORT}`,
             "-e",
             `DATA_DIR=${APP_DATA_DIR}`,
-            ...envArgs,
-            image,
+            ...(desktop
+              ? [
+                  "--pull=never",
+                  "--user=nobody:nogroup",
+                  "--cap-drop=ALL",
+                  "--security-opt=no-new-privileges",
+                  "-e",
+                  `QM_DESKTOP_OWNER=${d.createdBy}`,
+                  "-e",
+                  `VIEWER_IDENTITY_KEY=${version.env!.VIEWER_IDENTITY_KEY}`,
+                  "qm-linux-desktop:local",
+                ]
+              : [...Object.entries(version.env ?? {}).flatMap(([k, v]) => ["-e", `${k}=${v}`]), image]),
             "sh",
             "-c",
             appBoot(`cd /app; ${version.entrypoint}`, APP_PORT),
@@ -140,6 +155,12 @@ export function createDockerDeployProvider(opts: DockerDeployProviderOptions = {
         await must(["cp", `${version.snapshotDir}/.`, `${name(d)}:/app`], "deploy copy");
         await must(["start", name(d)], "deploy start");
         if (opts.coreContainer) await connectDockerNetwork(dexec, net, opts.coreContainer);
+        else if (desktop) {
+          const address = await must(["port", name(d), `${APP_PORT}/tcp`], "desktop port");
+          const match = /^127\.0\.0\.1:(\d+)$/.exec(address);
+          if (!match) throw new Error("Docker did not bind the desktop gateway to loopback");
+          hostPort = Number(match[1]);
+        }
         await waitAppReady(execIn(d), {
           appPort: APP_PORT,
           windowSec: APP_READY_WINDOW_SEC,

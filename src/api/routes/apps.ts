@@ -1,5 +1,8 @@
 import { externalAppSharingAllowed } from "../../feature-flags.ts";
 import { createPersonNames } from "../../identity/person-names.ts";
+import { z } from "zod";
+import { CONTROL_PLANE_AUD } from "../../auth/capability-token.ts";
+import { desktopIdentityKey, isLinuxDesktop, privateDesktopHome } from "../../deploy/linux-desktop.ts";
 import { appPathTenant, appGitTenant } from "./app-paths.ts";
 import { SocksProxyAgent } from "socks-proxy-agent";
 import { request as httpRequest } from "node:http";
@@ -34,7 +37,7 @@ import { appNameFromLabel, labelOfAppHost } from "../../tenants/app-handle.ts";
 import { isDnsLabel } from "../../../plugins/chassis/src/dns-label.ts";
 import { tenantAppHandle } from "../../tenants/settings.ts";
 import { appSubdomainUrlOf } from "../../deploy/deploy-store.ts";
-import { canonicalPerson } from "../../directory/person.ts";
+import { canonicalPerson, ownsWebThread, samePerson } from "../../directory/person.ts";
 import { EMBED_ANCESTORS_HINT, parseEmbedAncestors } from "../../deploy/embed-ancestors.ts";
 import { proxyHeaders } from "../../util/http-proxy.ts";
 import { relayWebSocket } from "../../../plugins/chassis/src/websocket-relay.ts";
@@ -520,7 +523,7 @@ async function proxyReach(
   reach: Awaited<ReturnType<App["reachApp"]>>,
   subPath: string,
   viewer?: string,
-  opts?: { sandbox?: boolean; frameAncestors?: readonly string[] },
+  opts?: { sandbox?: boolean; frameAncestors?: readonly string[]; desktop?: boolean },
 ): Promise<void> {
   const { req, res, deps, url, method } = ctx;
   if (res.destroyed) return;
@@ -548,9 +551,10 @@ async function proxyReach(
   };
 
   if (viewer && ctx.secret) {
+    const key = viewerIdentityKey(ctx.secret, reach.id);
     headers[PORTAL_IDENTITY_HEADER] = await mintPortalIdentity(
       { p: viewer, exp: Date.now() + 60_000 },
-      viewerIdentityKey(ctx.secret, reach.id),
+      opts?.desktop ? desktopIdentityKey(key) : key,
     );
   }
   if (ctx.upgrade) {
@@ -678,6 +682,7 @@ function appFetchHttp1(
   path: string,
   maxBytes: number,
   deadline: number,
+  post?: { body: string; identity: string },
 ): Promise<AppFetchResult> {
   return new Promise((resolve, reject) => {
     const { host, port, tls, proxyHeaders } = endpoint.endpoint;
@@ -687,8 +692,12 @@ function appFetchHttp1(
         hostname: host,
         port,
         path,
-        method: "GET",
-        headers: { ...proxyHeaders, "accept-encoding": "identity" },
+        method: post ? "POST" : "GET",
+        headers: {
+          ...proxyHeaders,
+          "accept-encoding": "identity",
+          ...(post ? { "content-type": "application/json", [PORTAL_IDENTITY_HEADER]: post.identity } : {}),
+        },
         ...appProxyAgent(endpoint.endpoint.socksProxyPort),
       },
       async (response) => {
@@ -707,7 +716,7 @@ function appFetchHttp1(
       clearTimeout(timeout);
       reject(error);
     });
-    request.end();
+    request.end(post?.body);
   });
 }
 
@@ -852,6 +861,7 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
     return true;
   }
   const publishedApp = await app.getApp(slug).catch(swallowAs("apps: load app", null));
+  const desktop = isLinuxDesktop(publishedApp);
   const externalAllowed = publishedApp
     ? await externalAppSharingAllowed(deps.featureFlags, publishedApp.ownerScopeId)
     : false;
@@ -863,7 +873,7 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
   const dest = req.headers["sec-fetch-dest"];
   const site = req.headers["sec-fetch-site"];
   const framed = dest === "iframe" || site === "same-origin";
-  const embedAncestors = framed ? (publishedApp?.embedAncestors ?? []) : [];
+  const embedAncestors = framed && !desktop ? (publishedApp?.embedAncestors ?? []) : [];
   if (!session && sessionSecret && embedAncestors.length) {
     session = portalSessionFrom(req.headers.cookie, FRAME_SESSION_COOKIE, sessionSecret, Date.now());
   }
@@ -902,6 +912,18 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
   url.searchParams.delete("__qm_no_shell");
   const isTopDocument = String(req.headers["sec-fetch-dest"] ?? "") === "document";
   const isShellRequest = pathname.startsWith(APP_SHELL_PATH_PREFIX);
+  if (
+    desktop &&
+    (!publishedApp ||
+      !privateDesktopHome(publishedApp) ||
+      !sub ||
+      session?.appOnly ||
+      !samePerson(sub, publishedApp.createdBy) ||
+      (await app.appGrantees(publishedApp.id)).length)
+  ) {
+    sendJson(res, 403, { error: "private_desktop_required" });
+    return true;
+  }
   const canManage = sub && !session?.appOnly ? await app.canManageApp(slug, { actorId: sub }) : false;
   let authenticatedPermission: Permission | null = null;
   if (sub && publishedApp) {
@@ -1059,8 +1081,11 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
     else if (sub && (canManage || authenticatedPermission)) authMode = "signed_in";
     recordPageView(authMode);
   }
-  await proxyReach(ctx, reach, pathname, sub && (canManage || authenticatedPermission) ? sub : undefined, {
+  let signedViewer: string | undefined;
+  if (sub && (canManage || authenticatedPermission)) signedViewer = desktop ? publishedApp!.createdBy : sub;
+  await proxyReach(ctx, reach, pathname, signedViewer, {
     frameAncestors: embedAncestors,
+    desktop,
   });
   return true;
 }
@@ -1388,6 +1413,80 @@ async function appLogs(ctx: ApiCtx): Promise<void> {
   return sendJson(res, 200, { logs: result.logs });
 }
 
+const desktopInput = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("screen") }),
+  z.strictObject({ action: z.literal("key"), keys: z.array(z.string().min(1)).nonempty() }),
+  z.strictObject({
+    action: z.literal("pointer"),
+    x: z.int().min(0).max(32767),
+    y: z.int().min(0).max(32767),
+    click: z.boolean().optional(),
+  }),
+]);
+
+async function controlLinuxDesktop(ctx: ApiCtx): Promise<void> {
+  const { app, res, secret, capability: cap } = ctx;
+  const denied = () => sendJson(res, 403, { error: "private_owner_turn_required" });
+  if (
+    !secret ||
+    !cap?.runId ||
+    !cap.threadRef ||
+    !cap.runLeaseToken ||
+    cap.botActor ||
+    !cap.personAuthority ||
+    cap.origin !== "conversation" ||
+    cap.surface !== "web" ||
+    cap.scopeId !== personalScope(cap.actorId) ||
+    (cap.audienceScopeId && cap.audienceScopeId !== cap.scopeId) ||
+    !ownsWebThread(cap.threadRef, cap.actorId)
+  )
+    return denied();
+  const run = await ctx.deps.runs.get(cap.runId);
+  if (
+    !run ||
+    run.status !== "running" ||
+    run.leaseToken !== cap.runLeaseToken ||
+    !run.leaseExpiresAt ||
+    run.leaseExpiresAt <= Date.now() ||
+    run.sessionId !== cap.threadRef ||
+    run.request.origin.kind !== "human" ||
+    !samePerson(run.request.actor.id, cap.actorId) ||
+    run.request.conversation.kind !== "dm" ||
+    run.request.botActor ||
+    run.request.proactiveOpener
+  )
+    return denied();
+  const target = await app.getApp(ctx.params.id!);
+  if (
+    !target ||
+    !isLinuxDesktop(target) ||
+    !privateDesktopHome(target) ||
+    !samePerson(target.createdBy, cap.actorId) ||
+    (await app.appGrantees(target.id)).length ||
+    !(await callerMayManageApp(ctx, target.id))
+  )
+    return denied();
+  const parsed = desktopInput.safeParse(ctx.body);
+  if (!parsed.success) return sendJson(res, 400, { error: "invalid_desktop_input" });
+  const reach = await app.reachApp(target.id, cap.actorId);
+  if (reach.status !== "ok") return denied();
+  const identity = await mintPortalIdentity(
+    { p: target.createdBy, exp: Date.now() + AGENT_FETCH_TIMEOUT_MS },
+    desktopIdentityKey(viewerIdentityKey(secret, target.id)),
+  );
+  const response = await appFetchHttp1(reach, "/input", AGENT_FETCH_MAX_BYTES, Date.now() + AGENT_FETCH_TIMEOUT_MS, {
+    body: JSON.stringify(parsed.data),
+    identity,
+  });
+  if (response.truncated) return sendJson(res, 502, { error: "desktop_response_too_large" });
+  res.writeHead(response.status, {
+    "content-type": response.status === 200 && parsed.data.action === "screen" ? "image/jpeg" : "text/plain",
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+  });
+  res.end(response.body);
+}
+
 async function fetchApp(ctx: ApiCtx): Promise<void> {
   const { res, app, params, capability, actor, url } = ctx;
   const viewer = capability?.actorId ?? actor?.p;
@@ -1672,6 +1771,7 @@ export const appRoutes: ReadonlyArray<Route<ApiCtx>> = [
     handle: getApp,
   },
   { method: "GET", path: "/v1/apps/:id/fetch", auth: "either", handle: fetchApp },
+  { method: "POST", path: "/v1/apps/:id/linux-desktop", auth: { aud: CONTROL_PLANE_AUD }, handle: controlLinuxDesktop },
   { method: "GET", path: "/v1/apps/:id/logs", auth: "either", handle: appLogs },
   { method: "GET", path: "/v1/apps/:id/git-url", auth: "either", handle: appGitUrl },
   { method: "POST", path: "/v1/apps/:id/rollback", auth: "source", handle: rollbackApp },

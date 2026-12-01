@@ -1,0 +1,5 @@
+export HOME=/root
+cd "$HOME" || exit 1
+xterm -title 'Guest terminal' -fa 'DejaVu Sans Mono' -fs 14 -geometry 68x20+30+40 \
+    -e /bin/sh -c 'printf "Alpine Linux desktop\nOpen an editor with mousepad.\n\n"; exec /bin/sh' &
+exec dbus-run-session openbox
