@@ -116,13 +116,13 @@ export function createWebPushJobs(
       await db.transaction(async (client) => {
         const connection = { db: { executeSql: client.query.bind(client) } };
         const completed = await boss.complete(QUEUE, job.id, null, connection);
-        if ("affected" in completed && completed.affected === 1)
-          await boss.sendAfter(
-            QUEUE,
-            job.data,
-            { ...pushOptions(job.data), ...connection },
-            new Date(Math.min(retryAt, deadline)),
-          );
+        if (!("affected" in completed && completed.affected === 1)) return;
+        const startAfter = new Date(Math.min(retryAt, deadline));
+        const next = await boss.sendAfter(QUEUE, job.data, { ...pushOptions(job.data), ...connection }, startAfter);
+        if (next === null)
+          throw new Error(`Push job ${job.id} was not rescheduled for ${startAfter.toISOString()}`, {
+            cause: outcome.error,
+          });
       });
     }
   };
@@ -133,7 +133,6 @@ export function createWebPushJobs(
       retryLimit: Math.ceil(DELIVERY_MAX_AGE_MS / REPLY_RECOVERY_INTERVAL_MS),
       retryDelay: REPLY_RECOVERY_INTERVAL_MS / 1000,
       retryBackoff: false,
-      retentionSeconds: (2 * DELIVERY_MAX_AGE_MS) / 1000,
     });
     await boss.start();
   };
