@@ -8,7 +8,7 @@ import { inTenant } from "../tenants/claim.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { webNotificationsOn } from "./reply-notifications.ts";
 import { jitteredBackoffMs } from "../util/async.ts";
-import { reportFailure } from "../util/errors.ts";
+import { reportFailure, reportFailureAs } from "../util/errors.ts";
 
 const QUEUE = "web-reply-push";
 const PUSH_TTL_SECONDS = 28 * 24 * 60 * 60;
@@ -112,6 +112,7 @@ export function createWebPushJobs(
       });
     }
   };
+  let starting: Promise<string | undefined> | undefined;
   return {
     enqueue,
     async open() {
@@ -119,14 +120,15 @@ export function createWebPushJobs(
       await boss.updateQueue(QUEUE, { retryLimit: 0, retentionSeconds: PUSH_TTL_SECONDS });
       await boss.start();
     },
-    async work(featureFlags: FeatureFlagStore) {
-      await boss.work(
+    work(featureFlags: FeatureFlagStore) {
+      starting = boss.work(
         QUEUE,
         { localConcurrency: Math.ceil(queryPoolSize() / 2), includeMetadata: true },
         async ([job]: JobWithMetadata<PushJob>[]) => inTenant(job!.data.tenantId, (tenant) => deliver(job!, tenant, featureFlags)),
-      );
+      ).catch(reportFailureAs("web push: start workers", undefined));
+      return starting;
     },
-    stopWork: () => boss.offWork(QUEUE),
+    stopWork: () => starting?.then(() => boss.offWork(QUEUE)),
     close: () => boss.stop(),
   };
 }

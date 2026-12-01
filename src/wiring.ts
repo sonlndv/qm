@@ -2579,7 +2579,6 @@ export function buildApp(
           held: genericChatTurns.held,
         })
       : null;
-  let pushWorker: Promise<void> | undefined;
   const webTranscriptSweeper = createSweeper(() => deliveries.transcribeUndelivered("web"), 5_000, {
     label: "web transcripts",
   });
@@ -3030,7 +3029,7 @@ export function buildApp(
       replyNoticeSweeper.start();
       approvalDeliverySweeper.start();
       webTranscriptSweeper.start();
-      pushWorker = webPush?.work(featureFlags).catch(reportFailureAs("web push: start workers", undefined));
+      void webPush?.work(featureFlags);
       genericChatDelivery?.start();
     };
     if (backgroundStopping)
@@ -3070,7 +3069,7 @@ export function buildApp(
       replyNoticeSweeper.stop(),
       approvalDeliverySweeper.stop(),
       webTranscriptSweeper.stop(),
-      pushWorker?.then(() => webPush?.stopWork()),
+      webPush?.stopWork(),
       genericChatDelivery?.stop(),
       preemptionSweeper.stop(),
       worker.stopClaims(),
