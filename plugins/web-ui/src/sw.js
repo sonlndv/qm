@@ -45,8 +45,8 @@ async function asset(request) {
   return (await caches.match(request, { cacheName })) ?? fetch(request);
 }
 
-function appPage({ origin, pathname }) {
-  return origin === self.location.origin && classifyWebPath(pathname, brokerPaths) === 200;
+function appPage(url) {
+  return url.origin === self.location.origin && typeof classifyWebPath(url, brokerPaths) === "object";
 }
 
 self.addEventListener("fetch", (event) => {

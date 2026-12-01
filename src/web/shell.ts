@@ -6,6 +6,7 @@ import { extname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { analyticsHookConfig } from "../../plugins/chassis/src/analytics-config.ts";
 import { authBrokerMount } from "../../plugins/chassis/src/auth-broker-config.ts";
+import { isDnsLabel } from "../../plugins/chassis/src/dns-label.ts";
 import { classifyWebPath } from "../../plugins/chassis/src/web-pages.ts";
 import { browserErrorConfig } from "../../plugins/chassis/src/browser-error-config.ts";
 import { injectBranding, type OrgBranding } from "../../plugins/chassis/src/branding.ts";
@@ -201,9 +202,13 @@ export function createWebShell(
     }
   }
 
-  async function serveStatic(res: ServerResponse, urlPath: string): Promise<void> {
-    const path = classifyWebPath(urlPath, brokerPaths);
-    if (path === 200) return document(res, csp);
+  async function serveStatic(res: ServerResponse, url: URL): Promise<void> {
+    const path = classifyWebPath(url, brokerPaths);
+    if (typeof path === "object") {
+      const slug = (url.searchParams.get("slug") ?? "").toLowerCase();
+      const embedded = path.page === "app-embed" && appsDomain && isDnsLabel(slug);
+      return document(res, embedded ? spaCsp(env, `'self' ${slug}.${appsDomain}`) : csp);
+    }
     if (path === 400) return json(res, 400, { error: "bad_request" });
     if (path === 403) return json(res, 403, { error: "forbidden" });
     if (path === 404) return json(res, 404, { error: "not_found" });
@@ -261,10 +266,7 @@ export function createWebShell(
         return json(res, 404, { error: "not found" });
       if (path === "/manifest.webmanifest") return manifest(res);
       if (path === "/sw.js") return serviceWorker(res);
-      const slug = (url.searchParams.get("slug") ?? "").toLowerCase();
-      if ((path === "/app-edit" || path === "/app-share") && appsDomain && /^[a-z0-9-]{1,63}$/.test(slug))
-        return document(res, spaCsp(env, `'self' ${slug}.${appsDomain}`));
-      return serveStatic(res, path);
+      return serveStatic(res, url);
     },
     async sharePage(res, status, transcript) {
       let template: string;

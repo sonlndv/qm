@@ -23,7 +23,8 @@ export const WEB_VIEW_ALIASES = new Map<string, (typeof WEB_VIEWS)[number]>([
   ["bots", "personas"],
   ["connectors", "keychain"],
 ]);
-const WEB_PAGE_ROOTS = [...WEB_VIEWS, ...WEB_VIEW_ALIASES.keys(), "new", "onboard", "app-edit", "app-share"];
+const EMBED_PAGES = ["app-edit", "app-share"];
+const WEB_PAGE_ROOTS = [...WEB_VIEWS, ...WEB_VIEW_ALIASES.keys(), "new", "onboard", ...EMBED_PAGES];
 
 export function sessionPath(sessionId: string) {
   return `/s/${encodeURIComponent(sessionId)}`;
@@ -40,12 +41,17 @@ export function webPathSegments(pathname: string) {
   });
 }
 
-export function classifyWebPath(pathname: string, brokerPaths: readonly string[]) {
+export function classifyWebPath({ pathname, searchParams }: URL, brokerPaths: readonly string[]) {
   const segments = webPathSegments(pathname);
   if (segments.includes(null)) return 400;
   const decoded = "/" + segments.join("/");
   if (decoded.includes("\\")) return 403;
   if (decoded.includes("\0") || brokerPaths.includes(pathname) || brokerPaths.includes(decoded)) return 404;
-  if (pathname === "/" || pathname === "/index.html" || WEB_PAGE_ROOTS.includes(segments[0]!)) return 200;
+  const root = segments[0]!;
+  if (pathname === "/" || pathname === "/index.html" || WEB_PAGE_ROOTS.includes(root)) {
+    const view = searchParams.get("view") ?? root;
+    const embed = segments.length === 1 && view === root && EMBED_PAGES.includes(root);
+    return { page: embed ? "app-embed" : "shell" };
+  }
   return decoded;
 }

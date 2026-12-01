@@ -227,14 +227,22 @@ test("offline navigation preserves both the network and cache failures", async (
   );
 });
 
-test("the app-edit page may be framed by its own app's subdomain only", async () => {
-  const framed = await raw("/app-edit?slug=notes");
-  assert.equal(framed.status, 200);
-  assert.equal(framed.headers["x-frame-options"], undefined);
-  assert.match(String(framed.headers["content-security-policy"]), /frame-ancestors 'self' notes\.apps\.example\.com;/);
-  const bogus = await raw("/app-edit?slug=evil.example.com%20x");
-  assert.equal(bogus.headers["x-frame-options"], "SAMEORIGIN");
-  assert.match(String(bogus.headers["content-security-policy"]), /frame-ancestors 'self';/);
+test("app edit and share pages may be framed by their own app's subdomain only", async () => {
+  for (const route of ["/app-edit", "/%61pp-share"]) {
+    const framed = await raw(route + "?slug=notes");
+    assert.equal(framed.status, 200);
+    assert.equal(framed.headers["x-frame-options"], undefined);
+    assert.ok(framed.headers["content-security-policy"]?.includes("frame-ancestors 'self' notes.apps.example.com;"));
+  }
+  for (const path of [
+    "/app-edit?slug=evil.example.com%20x",
+    "/app-edit?slug=notes&view=chats",
+    "/app-share/nested?slug=notes",
+  ]) {
+    const restricted = await raw(path);
+    assert.equal(restricted.headers["x-frame-options"], "SAMEORIGIN");
+    assert.ok(restricted.headers["content-security-policy"]?.includes("frame-ancestors 'self';"));
+  }
 });
 
 test("assets stream from their precompressed sibling or the raw file, and paths stay inside the release", async () => {
