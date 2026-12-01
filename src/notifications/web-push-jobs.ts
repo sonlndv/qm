@@ -16,7 +16,16 @@ interface PushJob {
   person: string;
   sessionId: string;
   seq: string;
+  expiresAt?: number;
 }
+
+const retryDelay = 60;
+const pushOptions = (data: PushJob) => ({
+  singletonKey: [data.tenantId, data.subscriptionId, data.sessionId].join(":"),
+  retryDelay,
+  retryLimit: Math.ceil(Math.log2(1 + WEB_PUSH_TTL_SECONDS / retryDelay)),
+  retryBackoff: true,
+});
 
 export interface PushMessage extends Record<string, unknown> {
   endpoint: string;
@@ -49,11 +58,7 @@ export function createWebPushJobs(
     if (rows.length)
       await boss.insert(
         QUEUE,
-        rows.map((data) => ({
-          data,
-          singletonKey: [data.tenantId, data.subscriptionId, data.sessionId].join(":"),
-          retryLimit: WEB_PUSH_TTL_SECONDS,
-        })),
+        rows.map((data) => ({ data, ...pushOptions(data) })),
         {
           db: { executeSql: (sql, params) => client.query(sql, params) },
         },
@@ -74,7 +79,7 @@ export function createWebPushJobs(
       [tenant.id, subscriptionId, person, sessionId, seq, WEB_PUSH_TTL_SECONDS * 1000],
     )) as PushMessage[];
     if (!row) return;
-    const expiresAt = Number(row.expiresAt);
+    const expiresAt = job.data.expiresAt ?? Number(row.expiresAt);
     const ttl = Math.floor((expiresAt - Date.now()) / 1000);
     if (ttl <= 0) return;
     const outcome: PushOutcome = row.serving
@@ -87,13 +92,21 @@ export function createWebPushJobs(
       );
     if (outcome.status === "failed" || outcome.status === "retry") {
       if (row.serving) reportFailure("notifications: push delivery", outcome.error);
-      if (outcome.status === "failed" || Date.now() + (outcome.afterMs ?? 0) >= expiresAt) return;
-      await db.q(
-        `UPDATE pgboss.job SET retry_limit = retry_count + $5, retry_backoff = $3, retry_delay = $4
-          WHERE name = $1 AND id = $2 AND state = 'active'`,
-        [QUEUE, job.id, outcome.afterMs === undefined, Math.max(1, Math.ceil((outcome.afterMs ?? 0) / 1000)), ttl],
-      );
-      throw outcome.error;
+      if (outcome.status === "failed") return;
+      if (outcome.afterMs === undefined) throw outcome.error;
+      const startAfter = Date.now() + outcome.afterMs;
+      if (startAfter >= expiresAt) return;
+      await db.transaction(async (client) => {
+        const connection = { db: { executeSql: client.query.bind(client) } };
+        const completed = await boss.complete(QUEUE, job.id, null, connection);
+        if ("affected" in completed && completed.affected === 1)
+          await boss.sendAfter(
+            QUEUE,
+            { ...job.data, expiresAt },
+            { ...pushOptions(job.data), ...connection },
+            new Date(startAfter),
+          );
+      });
     }
   };
   return {
@@ -101,7 +114,6 @@ export function createWebPushJobs(
     async open() {
       await boss.createQueue(QUEUE, {
         policy: "singleton",
-        retryBackoff: true,
         retentionSeconds: WEB_PUSH_TTL_SECONDS,
       });
       await boss.start();

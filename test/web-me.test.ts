@@ -4,7 +4,7 @@ import { randomBytes, randomUUID, createECDH } from "node:crypto";
 import { createPgPool } from "../src/persistence/pg-pool.ts";
 import { createWebPush } from "../src/notifications/web-push.ts";
 import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
-import { installCronQueue } from "../src/cron/job-queue.ts";
+import { installCronQueue, poolBoss } from "../src/cron/job-queue.ts";
 import { grantAppRole } from "../src/persistence/app-role-grants.ts";
 import { settle } from "./support/settle.ts";
 import { APP_ROLE, ownerUrl, testTenant } from "./support/test-tenant.ts";
@@ -200,6 +200,7 @@ test("a restarted core sends pending replies only to the signed-in person and re
     return new Response(null, { status: String(url).endsWith("missing") ? 404 : 410 });
   });
   const owner = createPgPool(ownerUrl(config.databaseUrl!).toString());
+  const boss = poolBoss(() => owner, { migrate: false, supervise: false, schedule: false });
   try {
     await installCronQueue(ownerUrl(config.databaseUrl!).toString());
     await grantAppRole(owner.q, APP_ROLE, "pgboss");
@@ -268,26 +269,25 @@ test("a restarted core sends pending replies only to the signed-in person and re
     await owner.q(`UPDATE tenants SET settings = settings || '{"serving":false}' WHERE id = $1`, [testTenant.id]);
     await worker.open();
     await worker.work();
-    const retries = () =>
-      owner.q(
-        "SELECT id, retry_count, start_after >= started_on + interval '120 seconds' AS delayed FROM pgboss.job WHERE name = 'web-reply-push' AND state = 'retry'",
-      );
-    await settle(async () => (await retries()).length === 1);
-    assert.equal((await retries()).length, 1);
+    const queue = "web-reply-push";
+    await boss.start();
+    const pending = () => boss.findJobs<{ expiresAt?: number }>(queue, { queued: true });
+    await settle(async () => (await pending()).some((job) => job.state === "retry"));
+    const [paused] = await pending();
+    assert.equal(paused?.state, "retry");
     assert.deepEqual(calls, []);
     await owner.q("UPDATE tenants SET settings = settings - 'serving' WHERE id = $1", [testTenant.id]);
-    await settle(async () => (await retries()).some((row) => row.delayed));
-    const [retry] = await retries();
-    assert.ok(retry && retry.delayed);
+    const resumedAt = Date.now();
+    await boss.update(queue, undefined, { id: paused.id, startAfter: new Date(resumedAt) });
+    await settle(async () => (await pending()).some((job) => job.data.expiresAt));
+    const [replacement] = await pending();
+    assert.ok(replacement?.data.expiresAt);
+    assert.ok(replacement.startAfter.getTime() >= resumedAt + 120_000);
     await settle(async () => {
-      await owner.q("UPDATE pgboss.job SET start_after = now() WHERE id = $1 AND state = 'retry'", [retry.id]);
+      await boss.update(queue, undefined, { id: replacement.id, startAfter: new Date() });
       return calls.length === 4;
     });
     assert.deepEqual(calls, Array(4).fill(endpoint));
-    assert.equal(
-      (await owner.q("SELECT retry_count FROM pgboss.job WHERE id = $1", [retry.id]))[0]?.retry_count,
-      Number(retry.retry_count) + 3,
-    );
     await reply();
     await claim();
     await settle(async () => errors.mock.calls.some((c) => String(c.arguments[0]).includes("BadJwtToken")));
@@ -306,7 +306,7 @@ test("a restarted core sends pending replies only to the signed-in person and re
     assert.equal(peak, 2);
     assert.deepEqual(calls.sort(), [...Array(6).fill(endpoint), missing]);
   } finally {
-    await Promise.all([push.close(), worker.close()]);
+    await Promise.all([push.close(), worker.close(), boss.stop()]);
     await Promise.all([pool.close(), owner.close()]);
   }
 });
