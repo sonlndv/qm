@@ -210,11 +210,10 @@ export function createSessionParticipants({
     async claimReplyNotifications(tenant, target, people, enqueuePush): Promise<ReplyNotificationClaim[]> {
       const audience = people === "everyone" ? null : [...new Set(people.flatMap((id) => [id, foldPrincipalId(id)]))];
       const live = typeof target === "string";
-      const seen = "GREATEST(COALESCE(p.read_at, 0), COALESCE(p.notified_at, 0))";
-      const missedReplies = `EXISTS (
-        SELECT 1 FROM items r WHERE r.tenant_id = $3 AND r.session_id = p.session_id AND ${AGENT_REPLY_ITEM("r")}
-          AND r.created_at > to_timestamp(${seen} / 1000.0)
-      )`;
+      const recoveryPage = live
+        ? ""
+        : `AND ($5::text IS NULL OR (p.session_id, p.principal_id) > ($5, $6::text))
+           ORDER BY p.session_id, p.principal_id LIMIT $4`;
       return forTenant(tenant).transaction(async (client) => {
         const { rows } = await client.query<Record<string, unknown>>(
           `WITH pending AS (
@@ -225,20 +224,29 @@ export function createSessionParticipants({
                CROSS JOIN LATERAL (
                  SELECT i.seq, i.text, i.created_at FROM items i
                   WHERE i.tenant_id = $3 AND i.session_id = ${live ? "$1" : "p.session_id"} AND ${AGENT_REPLY_ITEM("i")}
-                    ${live ? "" : `AND ${missedReplies}`}
                   ORDER BY i.seq DESC LIMIT 1
                ) e
-              WHERE p.tenant_id = $3 AND ${msOf("e.created_at")} > ${seen}
+              WHERE p.tenant_id = $3 AND ${msOf("e.created_at")} > GREATEST(COALESCE(p.read_at, 0), COALESCE(p.notified_at, 0))
                 AND ${live ? "s.id = $1" : "s.thread_ref <> ALL($1::text[])"}
                 AND s.parent_session_id IS NULL AND s.surface = 'web' AND ${LISTED_SIDE_CHAT}
                 AND NOT starts_with(s.thread_ref, 'web:' || p.principal_id || ':app-edit:')
                 AND ($2::text[] IS NULL OR p.principal_id = ANY($2::text[]) OR lower(p.principal_id) = ANY($2::text[]))
-              ${live ? "" : "LIMIT $4"} FOR UPDATE OF p SKIP LOCKED
-           )
-           UPDATE participants p SET notified_at = r.at FROM pending r
-            WHERE (p.tenant_id, p.session_id, p.principal_id) = (r.tenant_id, r.session_id, r.principal_id)
-           RETURNING r.session_id AS id, r.thread_ref, r.principal_id, r.title, r.seq, r.text`,
-          live ? [target, audience, tenant.id] : [target.exceptThreadRefs, audience, tenant.id, target.limit],
+              ${recoveryPage} FOR UPDATE OF p SKIP LOCKED
+           ), claimed AS (
+             UPDATE participants p SET notified_at = r.at FROM pending r
+              WHERE (p.tenant_id, p.session_id, p.principal_id) = (r.tenant_id, r.session_id, r.principal_id)
+             RETURNING r.session_id AS id, r.thread_ref, r.principal_id, r.title, r.seq, r.text
+           ) SELECT * FROM claimed ${live ? "" : "ORDER BY id, principal_id"}`,
+          live
+            ? [target, audience, tenant.id]
+            : [
+                target.exceptThreadRefs,
+                audience,
+                tenant.id,
+                target.limit,
+                target.after?.sessionId,
+                target.after?.principalId,
+              ],
         );
         const claims = rows.map((r) => ({
           sessionId: r.id as string,

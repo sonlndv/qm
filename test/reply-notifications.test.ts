@@ -103,6 +103,11 @@ test("recovery emits missed replies once, skipping active chats and replies alre
     ["web:old", "old"],
     ["web:second", "second"],
   ]);
+  const workingSession = await sessions.getByThread("web:working");
+  assert.ok(workingSession);
+  const after = { sessionId: workingSession.id, principalId: "alice@example.com" };
+  const page = { after, limit: 1, exceptThreadRefs: [] };
+  assert.deepEqual(await sessions.claimReplyNotifications(testTenant, page, "everyone"), []);
   await recover(testTenant, async () => new Set());
   assert.deepEqual(notices.map((event) => event.notice?.body).sort(), ["first", "old", "second", "working"]);
 });

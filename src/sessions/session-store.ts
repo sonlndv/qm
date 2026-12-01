@@ -514,10 +514,16 @@ export interface SessionStore {
 
   claimReplyNotifications(
     tenant: Tenant,
-    target: string | { exceptThreadRefs: readonly string[]; limit: number },
+    target: string | ReplyRecoveryPage,
     people: readonly string[] | "everyone",
     enqueuePush?: EnqueueReplyPush,
   ): Promise<ReplyNotificationClaim[]>;
+}
+
+export interface ReplyRecoveryPage {
+  exceptThreadRefs: readonly string[];
+  limit: number;
+  after?: Participant;
 }
 
 export type EnqueueReplyPush = (client: PoolClient, claims: ReplyNotificationClaim[]) => Promise<void>;

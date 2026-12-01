@@ -6,7 +6,7 @@ import { claimThenBind } from "../tenants/claim.ts";
 import { createSweeper } from "../util/sweeper.ts";
 import { MAX_NOTIFY_PAYLOAD_BYTES } from "../persistence/postgres-notify-bus.ts";
 import type { SessionStateBus, SessionStateEvent } from "../runs/session-state-bus.ts";
-import type { EnqueueReplyPush, SessionStore } from "../sessions/session-store.ts";
+import type { EnqueueReplyPush, ReplyRecoveryPage, SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { FeatureFlagRecord, FeatureFlagStore } from "../feature-flags.ts";
 import { scopeId } from "../types.ts";
@@ -63,7 +63,7 @@ export function watchReplyNotices(deps: {
   const notify = async (tenant: Tenant, target: string | (() => Promise<ReadonlySet<string>>)): Promise<void> => {
     const people = await deps.notifiable();
     if (people !== "everyone" && !people.length) return;
-    const batch =
+    const batch: string | ReplyRecoveryPage =
       typeof target === "string" ? target : { exceptThreadRefs: [...(await target())], limit: RECOVERY_BATCH_SIZE };
     for (;;) {
       const claims = await deps.sessions.claimReplyNotifications(tenant, batch, people, deps.enqueuePush);
@@ -78,6 +78,7 @@ export function watchReplyNotices(deps: {
         });
       }
       if (typeof batch === "string" || claims.length < batch.limit) return;
+      batch.after = claims.at(-1);
     }
   };
   const unsubscribe = deps.bus.subscribe((event, tenant) => {
