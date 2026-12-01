@@ -188,13 +188,16 @@ test("a restarted core sends pending replies only to the signed-in person and re
   const push = createWebPush(pool, key, "https://qm.test");
   const worker = createWebPush(pool, key, "https://qm.test", async (url, request) => {
     assert.equal(new Headers(request?.headers).get("content-encoding"), "aes128gcm");
-    assert.equal(Number(new Headers(request?.headers).get("ttl")), 28 * 24 * 60 * 60);
+    const ttl = Number(new Headers(request?.headers).get("ttl"));
+    assert.ok(ttl > 0 && ttl <= 28 * 24 * 60 * 60);
     assert.ok(request?.body instanceof Uint8Array && request.body.byteLength <= 4096);
     calls.push(String(url));
     if (calls.length === 1) return new Response(null, { status: 503, headers: { "retry-after": "120" } });
-    if (calls.length < 4) return new Response(null, { status: 503 });
+    if (calls.length === 2) throw new TypeError("fetch failed");
+    if (calls.length === 3) return new Response(null, { status: 503 });
     if (calls.length === 4) return new Response(null, { status: 201 });
     if (calls.length === 5) return new Response(`  BadJwtToken ${url}  `, { status: 403 });
+    if (calls.length === 8) return new Response(null, { status: 429, headers: { "retry-after": "31536000" } });
     peak = Math.max(peak, ++active);
     await delay(100);
     active--;
@@ -275,13 +278,14 @@ test("a restarted core sends pending replies only to the signed-in person and re
     await worker.work(built.featureFlags);
     const queue = "web-reply-push";
     await boss.start();
-    const pending = () => boss.findJobs(queue, { queued: true });
-    await settle(async () => (await pending()).some((job) => job.state === "retry"));
+    const pending = () => boss.findJobs<{ deadline: number }>(queue, { queued: true });
+    await settle(async () => (await pending()).some((job) => job.startAfter.getTime() > Date.now()));
     const otherJob = async () => (await boss.findJobs(queue, { data: { person: "other" } }))[0];
     await settle(async () => (await otherJob())?.state === "completed");
     assert.equal((await otherJob())?.state, "completed");
     const [paused] = await pending();
-    assert.equal(paused?.state, "retry");
+    assert.ok(paused && paused.startAfter.getTime() > Date.now());
+    assert.equal(paused.retryLimit, 0);
     assert.deepEqual(calls, []);
     await owner.q("UPDATE tenants SET settings = settings - 'serving' WHERE id = $1", [testTenant.id]);
     const resumedAt = Date.now();
@@ -290,8 +294,9 @@ test("a restarted core sends pending replies only to the signed-in person and re
     const [replacement] = await pending();
     assert.ok(replacement);
     assert.ok(replacement.startAfter.getTime() >= resumedAt + 120_000);
+    assert.equal(replacement.data.deadline, paused.data.deadline);
     await settle(async () => {
-      await boss.update(queue, undefined, { id: replacement.id, startAfter: new Date() });
+      for (const job of await pending()) await boss.update(queue, undefined, { id: job.id, startAfter: new Date() });
       return calls.length === 4;
     });
     assert.deepEqual(calls, Array(4).fill(endpoint));
@@ -312,6 +317,19 @@ test("a restarted core sends pending replies only to the signed-in person and re
     assert.deepEqual(await status(), { subscribed: false });
     assert.equal(peak, 2);
     assert.deepEqual(calls.sort(), [...Array(6).fill(endpoint), missing]);
+    await push.save(testTenant, person, { endpoint, keys });
+    await reply();
+    await claim();
+    await settle(async () => (await pending()).some((job) => job.startAfter.getTime() > Date.now()));
+    const [last] = await pending();
+    assert.ok(last && last.startAfter.getTime() === last.data.deadline);
+    const clock = Date.now.bind(Date);
+    t.mock.method(Date, "now", () => clock() + 29 * 86_400_000);
+    await boss.update(queue, undefined, { id: last.id, startAfter: new Date() });
+    const expired = () => errors.mock.calls.some((c) => String(c.arguments[0]).includes("push expired undelivered"));
+    await settle(async () => expired());
+    assert.ok(expired());
+    assert.equal(calls.length, 8);
   } finally {
     await Promise.all([push.close(), worker.close(), boss.stop()]);
     await Promise.all([pool.close(), owner.close()]);

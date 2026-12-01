@@ -1,6 +1,11 @@
 import { generateVAPIDKeys, generateRequestDetails, type PushSubscription, type VapidKeys } from "web-push";
 import type { Config } from "../config.ts";
-import { decryptSecret, deriveConnectorKey, encryptSecret, type SecretKey } from "../connectors/connector-client-store.ts";
+import {
+  decryptSecret,
+  deriveConnectorKey,
+  encryptSecret,
+  type SecretKey,
+} from "../connectors/connector-client-store.ts";
 import type { PgPool, TenantDb } from "../persistence/pg-pool.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { addressGuardedFetch, isPrivateNetworkIp } from "../util/network.ts";
@@ -37,12 +42,12 @@ export function createWebPush(
       keys = undefined;
       throw error;
     }));
-  const jobs = createWebPushJobs(pool, async (tenant, sessionId, row, signal): Promise<PushOutcome> => {
+  const jobs = createWebPushJobs(pool, async (tenant, sessionId, row, signal, ttl): Promise<PushOutcome> => {
     const { endpoint, p256dh, auth } = row;
     const notice = replyNotice(sessionId, row.title, row.text, RFC8291_MAX_PLAINTEXT_BYTES);
     const request = generateRequestDetails({ endpoint, keys: { p256dh, auth } }, JSON.stringify(notice), {
       vapidDetails: { ...(await vapid(pool.forTenant(tenant))), subject },
-      TTL: 28 * 24 * 60 * 60,
+      TTL: ttl,
     });
     let response: Response;
     try {

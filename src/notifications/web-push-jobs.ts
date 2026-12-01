@@ -1,4 +1,4 @@
-import type { Job } from "pg-boss";
+import type { JobWithMetadata } from "pg-boss";
 import type { FeatureFlagStore } from "../feature-flags.ts";
 import { poolBoss } from "../cron/job-queue.ts";
 import { queryPoolSize, type PgPool } from "../persistence/pg-pool.ts";
@@ -7,9 +7,12 @@ import type { EnqueueReplyPush } from "../sessions/session-store.ts";
 import { inTenant } from "../tenants/claim.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { webNotificationsOn } from "./reply-notifications.ts";
+import { jitteredBackoffMs } from "../util/async.ts";
 import { reportFailure } from "../util/errors.ts";
 
 const QUEUE = "web-reply-push";
+const PUSH_TTL_SECONDS = 28 * 24 * 60 * 60;
+const MAX_PG_RETENTION_SECONDS = 2_147_483_647;
 
 interface PushJob {
   tenantId: string;
@@ -17,11 +20,11 @@ interface PushJob {
   person: string;
   sessionId: string;
   seq: string;
+  deadline?: number;
+  attempt?: number;
 }
 
 const pushOptions = (data: PushJob) => ({
-  retryDelay: 60,
-  retryBackoff: true,
   singletonKey: [data.tenantId, data.subscriptionId, data.sessionId].join(":"),
 });
 
@@ -41,11 +44,12 @@ export type PushOutcome =
 
 export function createWebPushJobs(
   pool: PgPool,
-  send: (tenant: Tenant, sessionId: string, row: PushMessage, signal: AbortSignal) => Promise<PushOutcome>,
+  send: (tenant: Tenant, sessionId: string, row: PushMessage, signal: AbortSignal, ttl: number) => Promise<PushOutcome>,
 ) {
   const boss = poolBoss(() => pool, { migrate: false, schedule: false });
   boss.on("error", (error) => reportFailure("web push queue", error));
   const enqueue: EnqueueReplyPush = async (client, claims) => {
+    const deadline = Date.now() + PUSH_TTL_SECONDS * 1000;
     const { rows } = await client.query<PushJob>(
       `SELECT s.tenant_id AS "tenantId", s.id AS "subscriptionId", s.person, c."sessionId", c.seq
          FROM jsonb_to_recordset($1) AS c("sessionId" text, seq bigint, person text)
@@ -55,13 +59,13 @@ export function createWebPushJobs(
     if (rows.length)
       await boss.insert(
         QUEUE,
-        rows.map((data) => ({ data, ...pushOptions(data) })),
+        rows.map((data) => ({ data: { ...data, deadline }, ...pushOptions(data) })),
         {
           db: { executeSql: (sql, params) => client.query(sql, params) },
         },
       );
   };
-  const deliver = async (job: Job<PushJob>, tenant: Tenant, featureFlags: FeatureFlagStore) => {
+  const deliver = async (job: JobWithMetadata<PushJob>, tenant: Tenant, featureFlags: FeatureFlagStore) => {
     const { person, sessionId, seq, subscriptionId } = job.data;
     const db = pool.forTenant(tenant);
     const [row] = (await db.q(
@@ -76,8 +80,18 @@ export function createWebPushJobs(
       [tenant.id, subscriptionId, person, sessionId, seq],
     )) as PushMessage[];
     if (!row || !(await webNotificationsOn({ featureFlags }, person))) return;
+    const { deadline = job.createdOn.getTime() + PUSH_TTL_SECONDS * 1000, attempt = 1 } = job.data;
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      reportFailure(
+        "notifications: push expired undelivered",
+        new Error("Notice deadline reached"),
+        `session=${sessionId} seq=${seq} subscription=${subscriptionId}`,
+      );
+      return;
+    }
     const outcome: PushOutcome = row.serving
-      ? await send(tenant, sessionId, row, job.signal)
+      ? await send(tenant, sessionId, row, job.signal, Math.floor(remainingMs / 1000))
       : { status: "retry", error: new Error(`Tenant ${tenant.id} is not serving`) };
     if (outcome.status === "gone")
       await db.q(
@@ -87,13 +101,15 @@ export function createWebPushJobs(
     if (outcome.status === "failed" || outcome.status === "retry") {
       if (row.serving) reportFailure("notifications: push delivery", outcome.error);
       if (outcome.status === "failed") return;
-      if (outcome.afterMs === undefined) throw outcome.error;
-      const startAfter = Date.now() + outcome.afterMs;
+      const delay =
+        outcome.afterMs ?? jitteredBackoffMs(attempt, { baseDelayMs: 60_000, maxDelayMs: PUSH_TTL_SECONDS * 1000 });
+      const startAfter = new Date(Math.min(Date.now() + delay, deadline));
+      const data = { ...job.data, deadline, attempt: attempt + 1 };
       await db.transaction(async (client) => {
         const connection = { db: { executeSql: client.query.bind(client) } };
         const completed = await boss.complete(QUEUE, job.id, null, connection);
         if ("affected" in completed && completed.affected === 1)
-          await boss.sendAfter(QUEUE, job.data, { ...pushOptions(job.data), ...connection }, new Date(startAfter));
+          await boss.sendAfter(QUEUE, data, { ...pushOptions(data), ...connection }, startAfter);
       });
     }
   };
@@ -101,11 +117,14 @@ export function createWebPushJobs(
     enqueue,
     async open() {
       await boss.createQueue(QUEUE, { policy: "singleton" });
+      await boss.updateQueue(QUEUE, { retryLimit: 0, retentionSeconds: MAX_PG_RETENTION_SECONDS });
       await boss.start();
     },
     async work(featureFlags: FeatureFlagStore) {
-      await boss.work<PushJob>(QUEUE, { localConcurrency: Math.ceil(queryPoolSize() / 2) }, async ([job]) =>
-        inTenant(job!.data.tenantId, (tenant) => deliver(job!, tenant, featureFlags)),
+      await boss.work(
+        QUEUE,
+        { localConcurrency: Math.ceil(queryPoolSize() / 2), includeMetadata: true },
+        async ([job]: JobWithMetadata<PushJob>[]) => inTenant(job!.data.tenantId, (tenant) => deliver(job!, tenant, featureFlags)),
       );
     },
     stopWork: () => boss.offWork(QUEUE),
