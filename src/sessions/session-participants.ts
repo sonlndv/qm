@@ -1,3 +1,4 @@
+import { fold } from "../identity/user-tenancy.ts";
 import { foldPrincipalId, rosterIds } from "../directory/person.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
 import { likeContains } from "../persistence/like.ts";
@@ -210,6 +211,11 @@ export function createSessionParticipants({
     async claimReplyNotifications(tenant, target, people, enqueuePush): Promise<ReplyNotificationClaim[]> {
       const audience = people === "everyone" ? null : [...new Set(people.flatMap((id) => [id, foldPrincipalId(id)]))];
       const live = typeof target === "string";
+      const desktopOnly =
+        enqueuePush === "desktop-only"
+          ? `AND NOT EXISTS (SELECT 1 FROM web_push_subscriptions sub
+                            WHERE sub.tenant_id = p.tenant_id AND sub.person = ${fold("p.principal_id")})`
+          : "";
       const recoveryPage = live
         ? ""
         : `AND ($5::text IS NULL OR (p.session_id, p.principal_id) > ($5, $6::text))
@@ -231,7 +237,7 @@ export function createSessionParticipants({
                 AND s.parent_session_id IS NULL AND s.surface = 'web' AND ${LISTED_SIDE_CHAT}
                 AND NOT starts_with(s.thread_ref, 'web:' || p.principal_id || ':app-edit:')
                 AND ($2::text[] IS NULL OR p.principal_id = ANY($2::text[]) OR lower(p.principal_id) = ANY($2::text[]))
-              ${recoveryPage} FOR UPDATE OF p SKIP LOCKED
+              ${desktopOnly} ${recoveryPage} FOR UPDATE OF p SKIP LOCKED
            ), claimed AS (
              UPDATE participants p SET notified_at = r.at FROM pending r
               WHERE (p.tenant_id, p.session_id, p.principal_id) = (r.tenant_id, r.session_id, r.principal_id)
@@ -256,7 +262,7 @@ export function createSessionParticipants({
           title: (r.title as string | null) ?? null,
           text: (r.text as string | null) ?? "",
         }));
-        if (claims.length && enqueuePush) await enqueuePush(client, claims);
+        if (claims.length && typeof enqueuePush === "function") await enqueuePush(client, claims);
         return claims;
       });
     },

@@ -516,7 +516,7 @@ export interface SessionStore {
     tenant: Tenant,
     target: string | ReplyRecoveryPage,
     people: readonly string[] | "everyone",
-    enqueuePush?: EnqueueReplyPush,
+    enqueuePush?: EnqueueReplyPush | "desktop-only",
   ): Promise<ReplyNotificationClaim[]>;
 }
 

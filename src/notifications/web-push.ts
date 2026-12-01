@@ -116,10 +116,9 @@ export async function openWebPush(pool: PgPool, config: Pick<Config, "publicWebU
   const push = createWebPush(pool, deriveConnectorKey(config.connectorSecretKey!, "web-push"), url.href);
   try {
     await push.open();
-    return push;
   } catch (error) {
     reportFailure("web push: open queue", error);
     await push.close().catch(reportFailureAs("web push: close failed queue", undefined));
-    return undefined;
   }
+  return push;
 }

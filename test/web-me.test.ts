@@ -4,7 +4,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import { randomBytes, randomUUID, createECDH } from "node:crypto";
 import { createPgPool } from "../src/persistence/pg-pool.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
-import { createWebPush } from "../src/notifications/web-push.ts";
+import { watchReplyNotices } from "../src/notifications/reply-notifications.ts";
+import { createMemoryEventBus } from "../src/util/event-bus.ts";
+import type { SessionStateEvent } from "../src/runs/session-state-bus.ts";
+import { createWebPush, openWebPush } from "../src/notifications/web-push.ts";
 import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
 import { installCronQueue, poolBoss } from "../src/cron/job-queue.ts";
 import { grantAppRole } from "../src/persistence/app-role-grants.ts";
@@ -186,7 +189,8 @@ test("a replacement worker delivers after a crash and retires expired subscripti
   let active = 0;
   let peak = 0;
   const errors = t.mock.method(console, "error", () => {});
-  const push = createWebPush(pool, key, "https://qm.test");
+  const push = await openWebPush(pool, { ...config, publicWebUrl: "https://qm.test" });
+  assert.ok(push);
   const worker = createWebPush(pool, key, "https://qm.test", async (url, request) => {
     assert.equal(new Headers(request?.headers).get("content-encoding"), "aes128gcm");
     const ttl = Number(new Headers(request?.headers).get("ttl"));
@@ -207,9 +211,6 @@ test("a replacement worker delivers after a crash and retires expired subscripti
   const owner = createPgPool(ownerUrl(config.databaseUrl!).toString());
   const boss = poolBoss(() => owner, { migrate: false, supervise: false, schedule: false });
   try {
-    await installCronQueue(ownerUrl(config.databaseUrl!).toString());
-    await grantAppRole(owner.q, APP_ROLE, "pgboss");
-    await push.open();
     const at = await serve({ webPush: push });
     const person = "push@example.com";
     const headers = {
@@ -254,6 +255,7 @@ test("a replacement worker delivers after a crash and retires expired subscripti
     const session = await sessions.getOrCreateByThread("web:push:inbox", "dm", personalScope(person), undefined, "web");
     await sessions.addParticipant(session.id, person, "t".repeat(4000));
     await sessions.addParticipant(session.id, "other");
+    await sessions.addParticipant(session.id, "desktop");
     const reply = async () =>
       sessions.appendDelivery(
         { sessionId: session.id, turnId: randomUUID() },
@@ -262,6 +264,21 @@ test("a replacement worker delivers after a crash and retires expired subscripti
     await reply();
     await built.featureFlags.setEnabled("web_notifications", personalScope("other"), true, "test");
     await push.save(testTenant, "other", { endpoint: endpoint + "/other", keys });
+    const bus = createMemoryEventBus<SessionStateEvent>("test");
+    const shown: string[] = [];
+    bus.subscribe((event) => void shown.push(...(event.participants ?? [])));
+    const notices = watchReplyNotices({
+      sessions,
+      bus,
+      notifiable: async () => [person, "desktop"],
+      enqueuePush: push.enqueue,
+    });
+    const recover = () => notices.recover(testTenant, async () => new Set());
+    await recover();
+    assert.deepEqual(shown, ["desktop"]);
+    await installCronQueue(ownerUrl(config.databaseUrl!).toString());
+    await grantAppRole(owner.q, APP_ROLE, "pgboss");
+    await push.open();
     await sessions.claimReplyNotifications(testTenant, session.id, ["other"], push.enqueue);
     await built.featureFlags.setEnabled("web_notifications", personalScope("other"), false, "test");
     const claim = () => sessions.claimReplyNotifications(testTenant, session.id, [person], push.enqueue);
@@ -272,10 +289,9 @@ test("a replacement worker delivers after a crash and retires expired subscripti
       }),
       { message: "roll back push jobs" },
     );
-    await claim();
+    await recover();
+    assert.deepEqual(shown, ["desktop", person]);
     assert.deepEqual(await claim(), []);
-    await reply();
-    await claim();
     await owner.q("INSERT INTO tenants DEFAULT VALUES");
     const pauseTenant = () =>
       owner.q(`UPDATE tenants SET settings = settings || '{"serving":false}' WHERE id = $1`, [testTenant.id]);
@@ -328,8 +344,12 @@ test("a replacement worker delivers after a crash and retires expired subscripti
       return calls.length === 4;
     });
     assert.deepEqual(calls, Array(4).fill(endpoint));
+    await worker.stopWork();
     await reply();
     await claim();
+    await reply();
+    await claim();
+    await worker.work(built.featureFlags);
     await settle(async () => errors.mock.calls.some((c) => String(c.arguments[0]).includes("BadJwtToken")));
     const error = String(errors.mock.calls.at(-1)?.arguments[0]);
     assert.ok(error.includes("https://push.example.com responded with HTTP 403 BadJwtToken [redacted]"), error);

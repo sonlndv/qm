@@ -65,8 +65,15 @@ export function watchReplyNotices(deps: {
     if (people !== "everyone" && !people.length) return;
     const batch: string | ReplyRecoveryPage =
       typeof target === "string" ? target : { exceptThreadRefs: [...(await target())], limit: RECOVERY_BATCH_SIZE };
+    let push: EnqueueReplyPush | "desktop-only" | undefined = deps.enqueuePush;
+    const claim = () => deps.sessions.claimReplyNotifications(tenant, batch, people, push);
     for (;;) {
-      const claims = await deps.sessions.claimReplyNotifications(tenant, batch, people, deps.enqueuePush);
+      const claims = await claim().catch((error: unknown) => {
+        if (typeof push !== "function") throw error;
+        reportFailure("notifications: claim reply notices with push", error, `tenant=${tenant.id}`);
+        push = "desktop-only";
+        return claim();
+      });
       for (const { sessionId, threadRef, principalId, title, text } of claims) {
         deps.bus.emit({
           threadRef,

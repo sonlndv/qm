@@ -64,14 +64,17 @@ export function createWebPushJobs(
         ),
       ],
     );
-    if (rows.length)
-      await boss.insert(
+    if (rows.length) {
+      const inserted = await boss.insert(
         QUEUE,
         rows.map((data) => ({ data: { ...data, deadline }, ...pushOptions(data) })),
         {
+          returnId: true,
           db: { executeSql: (sql, params) => client.query(sql, params) },
         },
       );
+      if (inserted?.length !== rows.length) throw new Error("Web Push queue did not accept every subscription");
+    }
   };
   const deliver = async (job: Job<PushJob>, tenant: Tenant, featureFlags: FeatureFlagStore) => {
     const { person, sessionId, seq, subscriptionId } = job.data;
