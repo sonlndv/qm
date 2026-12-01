@@ -170,7 +170,13 @@ export function createWebShell(
     try {
       release = await releases.live();
       html = await releases.document("index.html", release);
-      if (env.PORTAL_FAVICON_SVG) html = html.replace('href="/icon-180.png"', `href="${ORG_ICON}"`);
+      if (env.PORTAL_FAVICON_SVG) {
+        const link = '<link rel="apple-touch-icon"';
+        const start = html.indexOf(link);
+        const end = html.indexOf(">", start);
+        if (start >= 0 && end > start)
+          html = html.slice(0, start) + `${link} href="${ORG_ICON}" />` + html.slice(end + 1);
+      }
     } catch (error) {
       return unavailable(res, "index.html", error);
     }

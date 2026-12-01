@@ -128,6 +128,7 @@ test("the app document carries the org's branding, the security headers and a CS
 
 test("the Apple home screen and manifest use the org icon", async (t) => {
   t.mock.property(env, "PORTAL_FAVICON_SVG", '<svg xmlns="http://www.w3.org/2000/svg"/>');
+  t.mock.method(release, "document", async () => '<head><link rel="apple-touch-icon" href="/custom.png" /></head>');
   const manifest = JSON.parse((await raw("/manifest.webmanifest")).body.toString());
   assert.equal(manifest.icons[0].src, "/favicon.svg");
   assert.ok((await raw("/")).body.toString().includes('rel="apple-touch-icon" href="/favicon.svg"'));
