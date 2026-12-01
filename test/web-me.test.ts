@@ -2,6 +2,7 @@ import "./support/auto-fake-sprites.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { randomBytes, randomUUID, createECDH } from "node:crypto";
 import { createPgPool } from "../src/persistence/pg-pool.ts";
+import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import { createWebPush } from "../src/notifications/web-push.ts";
 import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
 import { installCronQueue, poolBoss } from "../src/cron/job-queue.ts";
@@ -187,7 +188,7 @@ test("a restarted core sends pending replies only to the signed-in person and re
   const push = createWebPush(pool, key, "https://qm.test");
   const worker = createWebPush(pool, key, "https://qm.test", async (url, request) => {
     assert.equal(new Headers(request?.headers).get("content-encoding"), "aes128gcm");
-    assert.ok(Number(new Headers(request?.headers).get("ttl")) > 0);
+    assert.equal(Number(new Headers(request?.headers).get("ttl")), 28 * 24 * 60 * 60);
     assert.ok(request?.body instanceof Uint8Array && request.body.byteLength <= 4096);
     calls.push(String(url));
     if (calls.length === 1) return new Response(null, { status: 503, headers: { "retry-after": "120" } });
@@ -242,7 +243,7 @@ test("a restarted core sends pending replies only to the signed-in person and re
     assert.equal(register.status, 200, await register.text());
     assert.deepEqual(await status(), { subscribed: true });
     assert.deepEqual(await status(browserSessionCookie("other")), { subscribed: false });
-    const { sessions } = built;
+    const sessions = createPostgresSessionStore(config.databaseUrl!, { now: () => Date.now() - 365 * 86_400_000 });
     const session = await sessions.getOrCreateByThread("web:push:inbox", "dm", personalScope(person), undefined, "web");
     await sessions.addParticipant(session.id, person, "t".repeat(4000));
     await sessions.addParticipant(session.id, "other");
@@ -274,7 +275,7 @@ test("a restarted core sends pending replies only to the signed-in person and re
     await worker.work(built.featureFlags);
     const queue = "web-reply-push";
     await boss.start();
-    const pending = () => boss.findJobs<{ expiresAt?: number }>(queue, { queued: true });
+    const pending = () => boss.findJobs(queue, { queued: true });
     await settle(async () => (await pending()).some((job) => job.state === "retry"));
     const otherJob = async () => (await boss.findJobs(queue, { data: { person: "other" } }))[0];
     await settle(async () => (await otherJob())?.state === "completed");
@@ -285,9 +286,9 @@ test("a restarted core sends pending replies only to the signed-in person and re
     await owner.q("UPDATE tenants SET settings = settings - 'serving' WHERE id = $1", [testTenant.id]);
     const resumedAt = Date.now();
     await boss.update(queue, undefined, { id: paused.id, startAfter: new Date(resumedAt) });
-    await settle(async () => (await pending()).some((job) => job.data.expiresAt));
+    await settle(async () => (await pending()).some((job) => job.id !== paused.id));
     const [replacement] = await pending();
-    assert.ok(replacement?.data.expiresAt);
+    assert.ok(replacement);
     assert.ok(replacement.startAfter.getTime() >= resumedAt + 120_000);
     await settle(async () => {
       await boss.update(queue, undefined, { id: replacement.id, startAfter: new Date() });

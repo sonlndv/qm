@@ -3,13 +3,12 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { withWebTranscriptDeliveries } from "../src/delivery/web-transcript-delivery.ts";
-import { fitReplyNotice, watchReplyNotices, WEB_PUSH_TTL_SECONDS } from "../src/notifications/reply-notifications.ts";
+import { fitReplyNotice, watchReplyNotices } from "../src/notifications/reply-notifications.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import type { SessionStateBus, SessionStateEvent } from "../src/runs/session-state-bus.ts";
 import { encodeWirePayload } from "../src/runs/postgres-session-state-bus.ts";
 import { createMemoryEventBus } from "../src/util/event-bus.ts";
 import type { ScopeId } from "../src/types.ts";
-import { settle } from "./support/settle.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { testRuns } from "./support/live-run.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
@@ -87,8 +86,8 @@ test("recovery emits missed replies once, skipping active chats and replies alre
   const notices: SessionStateEvent[] = [];
   bus.subscribe((event) => void notices.push(event));
   const { recover } = watchReplyNotices({ sessions, bus, notifiable: async () => ["alice@example.com"] });
-  for (const label of ["expired", "first", "second", "working", "read"]) {
-    now = Date.now() - (label === "expired" ? (WEB_PUSH_TTL_SECONDS + 1) * 1000 : 0);
+  for (const label of ["old", "first", "second", "working", "read"]) {
+    now = Date.now() - (label === "old" ? 365 * 86_400_000 : 0);
     const session = await sessions.getOrCreateByThread(`web:${label}`, "dm", SCOPE, undefined, "web");
     await sessions.addParticipant(session.id, "alice@example.com");
     await sessions.appendDelivery(
@@ -101,13 +100,11 @@ test("recovery emits missed replies once, skipping active chats and replies alre
   await Promise.all([recover(testTenant, working), recover(testTenant, working)]);
   assert.deepEqual(notices.map((event) => [event.threadRef, event.notice?.body]).sort(), [
     ["web:first", "first"],
+    ["web:old", "old"],
     ["web:second", "second"],
   ]);
-  const threadRef = "web:expired";
-  const session = await sessions.getByThread(threadRef);
-  bus.emit({ tenantId: testTenant.id, threadRef, sessionId: session!.id, state: "awaiting_approval", at: Date.now() });
-  await settle(async () => notices.some((event) => event.notice?.body === "expired"));
-  assert.equal(notices.at(-1)?.notice?.sessionId, session!.id);
+  await recover(testTenant, async () => new Set());
+  assert.deepEqual(notices.map((event) => event.notice?.body).sort(), ["first", "old", "second", "working"]);
 });
 
 test("long replies are cut to fit one session-state event on the Postgres bus", () => {

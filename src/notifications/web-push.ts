@@ -36,12 +36,12 @@ export function createWebPush(
       keys = undefined;
       throw error;
     }));
-  const jobs = createWebPushJobs(pool, async (tenant, sessionId, row, TTL, signal): Promise<PushOutcome> => {
+  const jobs = createWebPushJobs(pool, async (tenant, sessionId, row, signal): Promise<PushOutcome> => {
     const { endpoint, p256dh, auth } = row;
     const notice = replyNotice(sessionId, row.title, row.text, RFC8291_MAX_PLAINTEXT_BYTES);
     const request = generateRequestDetails({ endpoint, keys: { p256dh, auth } }, JSON.stringify(notice), {
       vapidDetails: { ...(await vapid(pool.forTenant(tenant))), subject },
-      TTL,
+      TTL: 28 * 24 * 60 * 60,
     });
     let response: Response;
     try {

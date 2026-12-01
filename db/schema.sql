@@ -4144,7 +4144,7 @@ CREATE INDEX items_message_search ON public.items USING gin (tenant_id, search) 
 
 CREATE UNIQUE INDEX items_one_call_per_kind ON public.items USING btree (tenant_id, session_id, kind, md5(call_id)) WHERE (call_id IS NOT NULL);
 
-CREATE INDEX items_recent_replies ON public.items USING btree (tenant_id, created_at) WHERE (kind = 'AgentMessage'::public.item_kind);
+CREATE INDEX items_recent_replies ON public.items USING btree (tenant_id, session_id, seq DESC) WHERE (kind = 'AgentMessage'::public.item_kind);
 
 CREATE INDEX items_session_kind_created ON public.items USING btree (tenant_id, session_id, kind, created_at);
 
@@ -5467,4 +5467,4 @@ REVOKE ALL ON FUNCTION public.qm_self_serve_tenant(issuer text, org text, brand 
 INSERT INTO public.tenants DEFAULT VALUES;
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0001-mark-earlier-links', 'a6a108bdf7d224393a5fa175ff5416e14e22303e3d76503d8559ac96f145425f');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0002-web-push-subscriptions', '9ed6c0a7973dd97869b52ba8ed8c281b65df2dc3897d4473a1675bb3116b403c');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0003-index-recent-replies', '5b3809cc1df8cf0ffd036e70fcb46af9d37b1d6b0545f1d282e049ac489e8c27');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0003-index-recent-replies', 'e5342ea8f504340209e64d8c2100a8c557dc9dd256f9808685a9aa6da8db0c48');

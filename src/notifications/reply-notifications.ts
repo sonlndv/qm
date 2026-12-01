@@ -12,7 +12,6 @@ export interface ReplyNotice {
   body: string;
 }
 
-export const WEB_PUSH_TTL_SECONDS = 28 * 24 * 60 * 60;
 const RECOVERY_BATCH_SIZE = 100;
 const SESSION_EVENT_ENVELOPE_BYTES = 1_024;
 const REPLY_NOTICE_MAX_BYTES = MAX_NOTIFY_PAYLOAD_BYTES - SESSION_EVENT_ENVELOPE_BYTES;
@@ -59,13 +58,7 @@ export function watchReplyNotices(deps: {
     const people = await deps.notifiable();
     if (people !== "everyone" && !people.length) return;
     const batch =
-      typeof target === "string"
-        ? target
-        : {
-            exceptThreadRefs: [...(await target())],
-            since: new Date(Date.now() - WEB_PUSH_TTL_SECONDS * 1000),
-            limit: RECOVERY_BATCH_SIZE,
-          };
+      typeof target === "string" ? target : { exceptThreadRefs: [...(await target())], limit: RECOVERY_BATCH_SIZE };
     for (;;) {
       const claims = await deps.sessions.claimReplyNotifications(tenant, batch, people, deps.enqueuePush);
       for (const { sessionId, threadRef, principalId, title, text } of claims) {

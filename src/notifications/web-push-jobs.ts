@@ -6,7 +6,7 @@ import { msOf } from "../sessions/items.ts";
 import type { EnqueueReplyPush } from "../sessions/session-store.ts";
 import { inTenant } from "../tenants/claim.ts";
 import type { Tenant } from "../tenants/context.ts";
-import { webNotificationsOn, WEB_PUSH_TTL_SECONDS } from "./reply-notifications.ts";
+import { webNotificationsOn } from "./reply-notifications.ts";
 import { reportFailure } from "../util/errors.ts";
 
 const QUEUE = "web-reply-push";
@@ -17,15 +17,12 @@ interface PushJob {
   person: string;
   sessionId: string;
   seq: string;
-  expiresAt?: number;
 }
 
-const retryDelay = 60;
 const pushOptions = (data: PushJob) => ({
-  singletonKey: [data.tenantId, data.subscriptionId, data.sessionId].join(":"),
-  retryDelay,
-  retryLimit: Math.ceil(Math.log2(1 + WEB_PUSH_TTL_SECONDS / retryDelay)),
+  retryDelay: 60,
   retryBackoff: true,
+  singletonKey: [data.tenantId, data.subscriptionId, data.sessionId].join(":"),
 });
 
 export interface PushMessage extends Record<string, unknown> {
@@ -34,7 +31,6 @@ export interface PushMessage extends Record<string, unknown> {
   auth: string;
   title: string | null;
   text: string;
-  expiresAt: string;
   serving: boolean;
 }
 
@@ -45,7 +41,7 @@ export type PushOutcome =
 
 export function createWebPushJobs(
   pool: PgPool,
-  send: (tenant: Tenant, sessionId: string, row: PushMessage, ttl: number, signal: AbortSignal) => Promise<PushOutcome>,
+  send: (tenant: Tenant, sessionId: string, row: PushMessage, signal: AbortSignal) => Promise<PushOutcome>,
 ) {
   const boss = poolBoss(() => pool, { migrate: false, schedule: false });
   boss.on("error", (error) => reportFailure("web push queue", error));
@@ -70,21 +66,18 @@ export function createWebPushJobs(
     const db = pool.forTenant(tenant);
     const [row] = (await db.q(
       `SELECT sub.endpoint, sub.p256dh, sub.auth, COALESCE(p.title, s.title) AS title, COALESCE(i.text, '') AS text,
-              ${msOf("i.created_at")} + $6::bigint AS "expiresAt", sub.tenant_id IN (SELECT qm_serving_tenants()) AS serving
+              sub.tenant_id IN (SELECT qm_serving_tenants()) AS serving
          FROM web_push_subscriptions sub
          JOIN participants p ON p.tenant_id = sub.tenant_id AND p.principal_id = sub.person AND p.session_id = $4
          JOIN sessions s ON s.tenant_id = p.tenant_id AND s.id = p.session_id
          JOIN items i ON i.tenant_id = s.tenant_id AND i.session_id = s.id AND i.seq = $5
         WHERE sub.tenant_id = $1 AND sub.id = $2 AND sub.person = $3
           AND p.notified_at = ${msOf("i.created_at")} AND p.notified_at > COALESCE(p.read_at, 0)`,
-      [tenant.id, subscriptionId, person, sessionId, seq, WEB_PUSH_TTL_SECONDS * 1000],
+      [tenant.id, subscriptionId, person, sessionId, seq],
     )) as PushMessage[];
-    if (!row) return;
-    const expiresAt = job.data.expiresAt ?? Number(row.expiresAt);
-    const ttl = Math.floor((expiresAt - Date.now()) / 1000);
-    if (ttl <= 0 || !(await webNotificationsOn({ featureFlags }, person))) return;
+    if (!row || !(await webNotificationsOn({ featureFlags }, person))) return;
     const outcome: PushOutcome = row.serving
-      ? await send(tenant, sessionId, row, ttl, job.signal)
+      ? await send(tenant, sessionId, row, job.signal)
       : { status: "retry", error: new Error(`Tenant ${tenant.id} is not serving`) };
     if (outcome.status === "gone")
       await db.q(
@@ -96,27 +89,18 @@ export function createWebPushJobs(
       if (outcome.status === "failed") return;
       if (outcome.afterMs === undefined) throw outcome.error;
       const startAfter = Date.now() + outcome.afterMs;
-      if (startAfter >= expiresAt) return;
       await db.transaction(async (client) => {
         const connection = { db: { executeSql: client.query.bind(client) } };
         const completed = await boss.complete(QUEUE, job.id, null, connection);
         if ("affected" in completed && completed.affected === 1)
-          await boss.sendAfter(
-            QUEUE,
-            { ...job.data, expiresAt },
-            { ...pushOptions(job.data), ...connection },
-            new Date(startAfter),
-          );
+          await boss.sendAfter(QUEUE, job.data, { ...pushOptions(job.data), ...connection }, new Date(startAfter));
       });
     }
   };
   return {
     enqueue,
     async open() {
-      await boss.createQueue(QUEUE, {
-        policy: "singleton",
-        retentionSeconds: WEB_PUSH_TTL_SECONDS,
-      });
+      await boss.createQueue(QUEUE, { policy: "singleton" });
       await boss.start();
     },
     async work(featureFlags: FeatureFlagStore) {
