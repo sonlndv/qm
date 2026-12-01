@@ -22,6 +22,7 @@ export function createAppMethods(
   | "deploy"
   | "redeploy"
   | "listApps"
+  | "privateLinuxDesktops"
   | "getApp"
   | "shareApp"
   | "inviteToApp"
@@ -91,6 +92,9 @@ export function createAppMethods(
     },
     listApps() {
       return deps.deploy.listApps();
+    },
+    privateLinuxDesktops(owner, id) {
+      return deps.deploy.privateLinuxDesktops(owner, id);
     },
     getApp(idOrName) {
       return deps.deploy.getApp(idOrName);

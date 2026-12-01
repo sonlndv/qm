@@ -650,6 +650,7 @@ export interface App {
   deploy(input: DeployInput): Promise<PublishedApp>;
   redeploy(id: string, input: RedeployInput): Promise<PublishedApp>;
   listApps(): Promise<PublishedApp[]>;
+  privateLinuxDesktops(owner: string, id?: string): Promise<PublishedApp[]>;
   getApp(idOrName: string): Promise<PublishedApp | null>;
   listAppsForViewer(tenant: Tenant, viewer: Pick<CapabilityClaims, "actorId" | "botActor">): Promise<ViewerApp[]>;
   effectiveAppPermission(d: PublishedApp, principalId: string): Promise<Permission | null>;

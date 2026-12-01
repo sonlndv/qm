@@ -12,7 +12,7 @@ test("Docker apps use isolated networks and remove them on destroy", async () =>
     calls.push(args);
     return {
       code: args[1] === "inspect" ? 1 : 0,
-      stdout: "",
+      stdout: args[0] === "inspect" ? "32000" : "",
       stderr: args[1] === "inspect" ? "No such network" : "",
     };
   };
@@ -139,7 +139,7 @@ test("an app network created concurrently is reused, and a create that leaves no
     entrypoint: "node server.js",
     snapshotDir: "/snap/race",
   });
-  const provider = createDockerDeployProvider({ dockerExec });
+  const provider = createDockerDeployProvider({ dockerExec, basePort: 9300 });
 
   await assert.doesNotReject(provider.apply(publishedApp, publishedApp.versions[0]!));
   networkExists = false;

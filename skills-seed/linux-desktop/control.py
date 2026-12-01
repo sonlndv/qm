@@ -3,9 +3,12 @@ import json
 import os
 import string
 import sys
+import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
+
+CHORDS_PER_REQUEST = 128
 
 
 def chord(char):
@@ -47,8 +50,14 @@ if __name__ == '__main__':
 
     client = urllib.request.build_opener(NoRedirect)
     def send(body):
-        with client.open(urllib.request.Request(url, json.dumps(body).encode(), headers), timeout=15) as response:
-            return response.read()
+        request = urllib.request.Request(url, json.dumps(body).encode(), headers)
+        try:
+            with client.open(request, timeout=15) as response:
+                return response.read()
+        except urllib.error.HTTPError as error:
+            with error:
+                detail = error.read(2048).decode(errors='replace').strip()
+            sys.exit(f'HTTP {error.code}: {detail or error.reason}')
 
     if args.action == 'screen':
         args.file.write_bytes(send({'action': 'screen'}))
@@ -61,5 +70,5 @@ if __name__ == '__main__':
             keys = [chord(c) for c in args.text]
         except KeyError:
             sys.exit('Only printable US keyboard characters, tabs and newlines are supported.')
-        for keys_down in keys:
-            send({'action': 'key', 'keys': keys_down})
+        for start in range(0, len(keys), CHORDS_PER_REQUEST):
+            send({'action': 'keys', 'chords': keys[start:start + CHORDS_PER_REQUEST]})

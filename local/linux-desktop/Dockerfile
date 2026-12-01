@@ -11,9 +11,14 @@ RUN mkdir /build /rootfs && cp /boot/vmlinuz-virt /build/vmlinuz && \
     mkdir -p /rootfs/dev /rootfs/proc /rootfs/sys /rootfs/run /rootfs/tmp && chmod 1777 /rootfs/tmp && \
     truncate -s 1G /build/base.raw && mkfs.ext4 -q -d /rootfs /build/base.raw && rm -rf /rootfs && \
     apk add --no-cache qemu-img && qemu-img convert -f raw -O qcow2 -c /build/base.raw /build/desktop.qcow2 && rm /build/base.raw
+COPY --chmod=755 grow-root /tmp/grow/grow-root
+COPY no-blank.conf /tmp/grow/no-blank.conf
+RUN set -o pipefail && apk add --no-cache e2fsprogs-extra && \
+    lddtree -l /usr/sbin/resize2fs | sort -u | cpio -pdmL /tmp/grow && \
+    cd /tmp/grow && find . | cpio -o -H newc | gzip > /build/grow.cpio.gz
 
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends qemu-system-x86 novnc python3-aiohttp python3-jwt python3-pil && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils novnc python3-aiohttp python3-jwt python3-pil && rm -rf /var/lib/apt/lists/*
 COPY --from=guest /build /opt/qm-linux-desktop
 RUN install -d -o nobody -g nogroup /data && chmod 644 /opt/qm-linux-desktop/initramfs
 COPY --chmod=644 server.py /opt/qm-linux-desktop/server.py

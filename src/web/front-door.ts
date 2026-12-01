@@ -29,7 +29,11 @@ export async function startFrontDoor(
     port: config.publicPort,
     core: {
       serves: (method, pathname) => apiAlias(method, pathname) !== null,
-      handle: (req, res) => void core.emit("request", req, res),
+      handle: (req, res, upgradeHead) => {
+        if (!upgradeHead) return void core.emit("request", req, res);
+        res.detachSocket(req.socket);
+        core.emit("upgrade", req, req.socket, upgradeHead);
+      },
       shell: (req, res) => {
         const tenant = sessionCookieTenant(req, secret, sessionLifetime(env).max) ?? bootTenant();
         return tenant ? inTenant(tenant, () => shell.serve(req, res)) : shell.serve(req, res);

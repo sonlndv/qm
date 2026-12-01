@@ -1,11 +1,11 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-for program in docker chromium chromedriver openssl python3 tesseract node; do command -v "$program" >/dev/null; done
+for program in docker openssl python3 tesseract node; do command -v "$program" >/dev/null; done
 df -h .
 free -h
 uptime
-docker build -t qm-linux-desktop:local local/linux-desktop
+docker build -t qm-linux-desktop:lease-v1 local/linux-desktop
 password=$(openssl rand -hex 24)
 pg=$(docker run -d --rm --memory=512m --cpus=1 -e POSTGRES_PASSWORD="$password" -p 127.0.0.1::5432 postgres:16-alpine)
 trap 'docker stop "$pg" >/dev/null' EXIT

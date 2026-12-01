@@ -24,6 +24,7 @@ const APP_PORT = 8080;
 const APP_DATA_DIR = "/data";
 const APP_READY_WINDOW_SEC = 60;
 const RUN_TIMEOUT_MS = 300_000;
+const LINUX_DESKTOP_IMAGE = "qm-linux-desktop:lease-v1";
 const DAEMON_PROBE_TIMEOUT_MS = 10_000;
 
 export interface DockerDeployProviderOptions {
@@ -56,10 +57,11 @@ export async function dockerDaemonFailure(opts: DockerDaemonProbeOptions = {}): 
 export function createDockerDeployProvider(opts: DockerDeployProviderOptions = {}): DeployProvider {
   const docker = opts.docker ?? "docker";
   const image = opts.image ?? "node:24";
-  let nextPort = opts.basePort ?? 9200;
+  let nextPort = opts.basePort;
   const ports = new Map<string, number>();
   const freed: number[] = [];
-  const allocPort = (n: string): number => {
+  const allocPort = (n: string): number | undefined => {
+    if (nextPort === undefined || opts.coreContainer) return undefined;
     const existing = ports.get(n);
     if (existing !== undefined) return existing;
     const port = freed.pop() ?? nextPort++;
@@ -96,9 +98,20 @@ export function createDockerDeployProvider(opts: DockerDeployProviderOptions = {
     freePort(name(d));
   };
   const exists = async (d: PublishedApp): Promise<boolean> => (await dockerContainerNetworks(dexec, name(d))) !== null;
+  const boundPort = async (d: PublishedApp): Promise<number> => {
+    const port = Number(
+      await must(
+        ["inspect", "-f", `{{(index (index .NetworkSettings.Ports "${APP_PORT}/tcp") 0).HostPort}}`, name(d)],
+        "inspect published port",
+      ),
+    );
+    if (!Number.isInteger(port) || port <= 0 || port > 65535) throw new Error("Docker returned no published port");
+    return port;
+  };
 
   return {
     profile: { managedScaleToZero: false, dataDir: APP_DATA_DIR },
+    linuxDesktopImage: LINUX_DESKTOP_IMAGE,
 
     async apply(d: PublishedApp, version: AppVersion): Promise<DeployEndpoint> {
       const desktop = version.entrypoint === LINUX_DESKTOP_ENTRYPOINT;
@@ -106,7 +119,7 @@ export function createDockerDeployProvider(opts: DockerDeployProviderOptions = {
         throw new Error("Linux desktop requires a private personal app and a configured signed app gateway");
       const net = await ensureDockerNetwork(dexec, network(d));
       await dexec(["rm", "-f", name(d)]);
-      let hostPort = opts.coreContainer || desktop ? undefined : allocPort(name(d));
+      let hostPort = allocPort(name(d));
       try {
         await must(
           [
@@ -143,7 +156,7 @@ export function createDockerDeployProvider(opts: DockerDeployProviderOptions = {
                   `QM_DESKTOP_OWNER=${d.createdBy}`,
                   "-e",
                   `VIEWER_IDENTITY_KEY=${version.env!.VIEWER_IDENTITY_KEY}`,
-                  "qm-linux-desktop:local",
+                  LINUX_DESKTOP_IMAGE,
                 ]
               : [...Object.entries(version.env ?? {}).flatMap(([k, v]) => ["-e", `${k}=${v}`]), image]),
             "sh",
@@ -152,25 +165,23 @@ export function createDockerDeployProvider(opts: DockerDeployProviderOptions = {
           ],
           "deploy create",
         );
-        await must(["cp", `${version.snapshotDir}/.`, `${name(d)}:/app`], "deploy copy");
+        if (!desktop) await must(["cp", `${version.snapshotDir}/.`, `${name(d)}:/app`], "deploy copy");
         await must(["start", name(d)], "deploy start");
         if (opts.coreContainer) await connectDockerNetwork(dexec, net, opts.coreContainer);
-        else if (desktop) {
-          const address = await must(["port", name(d), `${APP_PORT}/tcp`], "desktop port");
-          const match = /^127\.0\.0\.1:(\d+)$/.exec(address);
-          if (!match) throw new Error("Docker did not bind the desktop gateway to loopback");
-          hostPort = Number(match[1]);
-        }
         await waitAppReady(execIn(d), {
           appPort: APP_PORT,
           windowSec: APP_READY_WINDOW_SEC,
           report: appReporter(opts.onError, d, version.env),
         });
+        if (!opts.coreContainer && hostPort === undefined) hostPort = await boundPort(d);
       } catch (e) {
         await release(d);
         throw e;
       }
-      return hostPort === undefined ? { host: name(d), port: APP_PORT } : { host: "127.0.0.1", port: hostPort };
+      return {
+        ...(hostPort === undefined ? { host: name(d), port: APP_PORT } : { host: "127.0.0.1", port: hostPort }),
+        ...(desktop ? { image: LINUX_DESKTOP_IMAGE } : {}),
+      };
     },
 
     async logs(d: PublishedApp, opts: { tailLines: number }): Promise<string | null> {
@@ -183,12 +194,15 @@ export function createDockerDeployProvider(opts: DockerDeployProviderOptions = {
     },
 
     async resolveEndpoint(d, version): Promise<DeployEndpoint | null> {
-      if (checked.has(d.id)) return d.endpoint;
-      if (!(await exists(d))) return null;
-      if (opts.coreContainer) await connectDockerNetwork(dexec, network(d), opts.coreContainer);
-      const report = appReporter(opts.onError, d, version.env);
-      if (await appGone(execIn(d), { appPort: APP_PORT, report })) return null;
-      checked.set(d.id, true);
+      if (!checked.has(d.id)) {
+        if (!(await exists(d))) return null;
+        if (opts.coreContainer) await connectDockerNetwork(dexec, network(d), opts.coreContainer);
+        const report = appReporter(opts.onError, d, version.env);
+        if (await appGone(execIn(d), { appPort: APP_PORT, report })) return null;
+        checked.set(d.id, true);
+      }
+      if (!opts.coreContainer && opts.basePort === undefined && d.endpoint)
+        return { ...d.endpoint, host: "127.0.0.1", port: await boundPort(d) };
       return d.endpoint;
     },
   };

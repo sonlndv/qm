@@ -1,221 +1,198 @@
 import assert from "node:assert/strict";
-import { spawn, execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { execFile, execFileSync } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { connect } from "node:net";
-import { request } from "node:http";
-import { createServer as tlsServer } from "node:tls";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
+import { promisify } from "node:util";
+import WebSocket, { createWebSocketStream } from "ws";
 import { createServer } from "../src/api/server.ts";
 import { mintCapabilityToken, CONTROL_PLANE_AUD } from "../src/auth/capability-token.ts";
 import { LINUX_DESKTOP_ENTRYPOINT } from "../src/deploy/linux-desktop.ts";
 import { personalScope } from "../src/types.ts";
-import { buildApp, testCore } from "../test/support/build-app.ts";
+import { startFrontDoor } from "../src/web/front-door.ts";
+import { createWebShell } from "../src/web/shell.ts";
+import { freePort } from "./dev/lib/proc.ts";
+import { buildApp } from "../test/support/build-app.ts";
 import { testConfig } from "../test/support/test-config.ts";
 import { browserSessionCookie, browserSessionDeps } from "../test/support/browser-session.ts";
 
-async function listen(server) {
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return server.address().port;
-}
-
-async function browser(t, host, port) {
-  const driver = spawn("chromedriver", ["--port=0"], { stdio: ["ignore", "pipe", "inherit"] });
-  t.after(() => driver.kill());
-  let startup = "";
-  for await (const chunk of driver.stdout) {
-    startup += chunk;
-    if (/started successfully on port (\d+)/.test(startup)) break;
+async function openRfb(url, cookie, origin) {
+  const ws = new WebSocket(url, "binary", { headers: { cookie, origin } });
+  const rfb = createWebSocketStream(ws);
+  async function read(n) {
+    let data;
+    while ((data = rfb.read(n)) === null) await once(rfb, "readable");
+    return data;
   }
-  const endpoint = `http://127.0.0.1:${startup.match(/started successfully on port (\d+)/)[1]}`;
-  async function webdriver(method, path, data) {
-    const r = await fetch(endpoint + path, {
-      method,
-      headers: { "content-type": "application/json" },
-      ...(data === undefined ? {} : { body: JSON.stringify(data) }),
-    });
-    const { value } = await r.json();
-    if (!r.ok) throw Error(value.message);
-    return value;
-  }
-  const session = await webdriver("POST", "/session", {
-    capabilities: {
-      alwaysMatch: {
-        browserName: "chrome",
-        acceptInsecureCerts: true,
-        "goog:loggingPrefs": { browser: "SEVERE" },
-        "goog:chromeOptions": {
-          binary: execFileSync("which", ["chromium"], { encoding: "utf8" }).trim(),
-          args: [
-            "--headless=new",
-            "--disable-gpu",
-            "--disable-background-networking",
-            "--no-first-run",
-            "--no-proxy-server",
-            "--window-size=1200,900",
-            `--host-resolver-rules=MAP ${host} 127.0.0.1:${port}`,
-          ],
-        },
-      },
-    },
-  });
-  const base = `/session/${session.sessionId}`;
-  const post = (path, data) => webdriver("POST", base + path, data);
-  const key = (value, type) => ({ type, value });
+  const version = await read(12);
+  assert.equal(version.toString(), "RFB 003.008\n");
+  assert.equal(ws.protocol, "binary");
+  rfb.write(version);
+  const types = await read((await read(1))[0]);
+  assert.ok(types.includes(1));
+  rfb.write(Buffer.from([1]));
+  assert.equal((await read(4)).readUInt32BE(), 0);
+  rfb.write(Buffer.from([1]));
+  const init = await read(24);
+  assert.ok(init.readUInt16BE() > 0);
+  await read(init.readUInt32BE(20));
   return {
-    close: () => webdriver("DELETE", base),
-    errors: () => post("/se/log", { type: "browser" }),
-    diagnostics: () =>
-      post("/execute/sync", {
-        script:
-          "return { title: document.title, state: document.documentElement.className, body: document.body.innerText.slice(0, 300) }",
-        args: [],
-      }),
-    async open(owner) {
-      const cookie = browserSessionCookie(owner).split("=")[1];
-      await post("/goog/cdp/execute", {
-        cmd: "Network.setCookie",
-        params: { name: "portal_session", value: cookie, url: `https://${host}/`, secure: true, httpOnly: true },
-      });
-      const page = { url: `https://${host}/vnc.html?__qm_no_shell=1&autoconnect=true&resize=scale&path=websockify` };
-      await post("/url", page);
-      const deadline = Date.now() + 30000;
-      while ((await this.diagnostics()).state.includes("noVNC_loading")) {
-        assert.ok(Date.now() < deadline, "noVNC modules did not initialize");
-        const errors = await this.errors();
-        if (errors.some(({ message }) => message.includes("ERR_NETWORK_CHANGED"))) await post("/url", page);
-        else if (errors.length) assert.fail(JSON.stringify(errors));
-        else await sleep(250);
+    type(text) {
+      for (const char of text) {
+        for (const down of [1, 0]) {
+          const event = Buffer.from([4, down, 0, 0, 0, 0, 0, 0]);
+          event.writeUInt32BE(char === "\n" ? 0xff0d : char.codePointAt(0), 4);
+          rfb.write(event);
+        }
       }
     },
-    async type(text) {
-      await post("/actions", {
-        actions: [
-          { type: "key", id: "keyboard", actions: [...text].flatMap((c) => [key(c, "keyDown"), key(c, "keyUp")]) },
-        ],
-      });
+    async close() {
+      const closed = once(ws, "close");
+      ws.close();
+      await closed;
     },
-    screenshot: async () => Buffer.from(await webdriver("GET", base + "/screenshot"), "base64"),
-    canvas: () =>
-      post("/execute/sync", {
-        script:
-          "const c=document.querySelector('#noVNC_container canvas'); if(!c)return false; c.focus(); return !!c.width",
-        args: [],
-      }),
   };
 }
 
-async function see(label, capture, pattern, evidence) {
+async function refusedUpgrade(url, headers) {
+  const ws = new WebSocket(url, "binary", { headers });
+  try {
+    await once(ws, "open");
+    assert.fail("unexpected desktop control");
+  } catch (error) {
+    const match = /Unexpected server response: (\d+)/.exec(error.message);
+    if (!match) throw error;
+    return Number(match[1]);
+  } finally {
+    ws.terminate();
+  }
+}
+
+async function see(label, capture, pattern) {
   const until = Date.now() + 120000;
   let text = "";
   while (Date.now() < until) {
     const image = await capture();
-    writeFileSync(join(evidence, label), image);
+    writeFileSync(join(process.env.QM_DESKTOP_SMOKE_OUTPUT, label), image);
     text = execFileSync("tesseract", ["stdin", "stdout", "--psm", "11"], {
       input: image,
       encoding: "utf8",
       stdio: ["pipe", "pipe", "ignore"],
     });
     if (pattern.test(text)) return;
-    await sleep(1000);
+    await sleep(750);
   }
   assert.match(text, pattern, label);
 }
 
-function viewerStatus(port, host, cookie) {
-  return new Promise((resolve, reject) => {
-    const req = request(
-      {
-        hostname: "127.0.0.1",
-        port,
-        path: "/websockify",
-        headers: {
-          host,
-          origin: `https://${host}`,
-          connection: "Upgrade",
-          upgrade: "websocket",
-          "sec-websocket-version": "13",
-          "sec-websocket-key": randomBytes(16).toString("base64"),
-          ...(cookie ? { cookie } : {}),
-        },
-      },
-      (res) => {
-        res.resume();
-        resolve(res.statusCode);
-      },
-    );
-    req.on("upgrade", (_res, socket) => {
-      socket.destroy();
-      resolve(101);
-    });
-    req.on("error", reject).end();
-  });
-}
-
-test("owner and agent edit one Linux guest across an app restart", async (t) => {
-  const evidence = process.env.QM_DESKTOP_SMOKE_OUTPUT;
-  console.log(`Synthetic review captures: ${evidence}`);
-  const secret = randomBytes(32).toString("hex");
+test("the chat owner previews, controls and releases one persistent Linux guest without an Apps domain", async (t) => {
+  const [port, publicPort] = await Promise.all([freePort(), freePort()]);
+  const origin = `http://127.0.0.1:${publicPort}`;
+  const signingSecret = randomBytes(32).toString("hex");
+  const capabilitySecret = randomBytes(32).toString("hex");
   const owner = "qa-owner",
     alias = "sso:synthetic-desktop-owner",
-    threadRef = `web:${owner}:desktop`,
-    host = "desk.apps.example.test";
-  const built = buildApp(
-    testConfig({
-      signingSecret: secret,
-      capabilitySecret: secret,
-      deployProvider: "docker",
-      apiBaseUrl: "http://core.example.test",
-      deployAppsDomain: "apps.example.test",
-    }),
+    other = "qa-unrelated";
+  const threadRef = `web:${owner}:desktop`;
+  Object.assign(process.env, {
+    CORE_SIGNING_SECRET: signingSecret,
+    PORTAL_SESSION_SECRET: browserSessionDeps.portalSession.secret,
+    PUBLIC_WEB_URL: origin,
+    PORTAL_APPS_DOMAIN: "",
+    PORTAL_LOCAL_AUTH_BYPASS: "0",
+  });
+  const config = testConfig({
+    port,
+    publicPort,
+    publicWebUrl: origin,
+    signingSecret,
+    capabilitySecret,
+    deployProvider: "docker",
+  });
+  const built = buildApp(config);
+  const core = createServer(built.app, { ...built, ...browserSessionDeps, portalUrl: origin });
+  core.listen(port, "127.0.0.1");
+  await once(core, "listening");
+  const front = await startFrontDoor(
+    config,
+    process.env,
+    core,
+    createWebShell(config, process.env, async () => ({})),
   );
+  t.after(() => {
+    front.close();
+    core.close();
+  });
   await built.principalLinks.link({
     principalId: alias,
     canonicalId: owner,
     evidence: "Synthetic QA",
     linkedBy: "test",
   });
-  const core = createServer(built.app, {
-    ...testCore(built),
-    signingSecret: secret,
-    capabilitySecret: secret,
-    deployAppsDomain: "apps.example.test",
-    deployGateSecret: secret,
-    deployAppsSessionSecret: browserSessionDeps.portalSession.secret,
-    deployAppsLoginUrl: "https://portal.example.test",
-  });
-  const port = await listen(core);
-  t.after(() => core.close());
+  const session = await built.sessions.getOrCreateByThread(threadRef, "dm", personalScope(owner), undefined, "web");
+  await built.sessions.addParticipant(session.id, owner);
+  const cookie = browserSessionCookie(alias);
+  const listing = `/api/sessions/${session.id}/computer/desktop`;
+  const get = (path, headers = { cookie }) => fetch(origin + path, { headers });
+  assert.deepEqual(await (await get(listing)).json(), { targets: [] });
   const published = await built.app.deploy({
     ownerScopeId: personalScope(owner),
+    createdInScope: personalScope(owner),
     createdBy: owner,
     name: "desk",
     entrypoint: LINUX_DESKTOP_ENTRYPOINT,
-    files: [{ path: "control.py", data: readFileSync("skills-seed/linux-desktop/control.py") }],
+    files: [{ path: "desktop", data: Buffer.from("desktop") }],
   });
-  const name = `agent-deploy-${published.id.slice(0, 12)}`;
   t.after(async () => {
     await built.app.archiveApp(published.id);
-    execFileSync("docker", ["volume", "rm", `${name}-data`]);
+    execFileSync("docker", ["volume", "rm", `agent-deploy-${published.id.slice(0, 12)}-data`]);
   });
-  const actor = { id: owner, type: "internal" };
-  const { run } = await built.runs.enqueue({
-    sessionId: threadRef,
-    request: {
-      actor,
-      conversation: { kind: "dm", threadRef, audience: [actor] },
-      origin: { kind: "human" },
-      surface: "web",
-      text: "Use my Linux desktop.",
+  const { targets } = await (await get(listing)).json();
+  assert.deepEqual(targets, [
+    {
+      id: published.id,
+      label: "desk",
+      previewUrl: `${listing}/${published.id}/preview`,
+      controlUrl: `${listing}/${published.id}/control`,
     },
-  });
+  ]);
+  const [{ previewUrl, controlUrl }] = targets;
+  const control = new URL(controlUrl, origin);
+  control.protocol = "ws:";
+  for (const path of [listing, previewUrl]) {
+    assert.equal((await get(path, {})).status, 401);
+    assert.equal((await get(path, { cookie: browserSessionCookie(other) })).status, 404);
+    assert.equal((await get(path, { cookie: browserSessionCookie(owner, { org: "other-org" }) })).status, 401);
+    assert.equal((await get(path, { cookie: browserSessionCookie(owner, { appOnly: true }) })).status, 403);
+    assert.equal((await get(path, { cookie, origin: "https://other.test" })).status, 403);
+  }
+  assert.equal(await refusedUpgrade(control, { origin }), 401);
+  assert.equal(await refusedUpgrade(control, { cookie: browserSessionCookie(other), origin }), 404);
+  assert.equal(await refusedUpgrade(control, { cookie: browserSessionCookie(owner, { appOnly: true }), origin }), 403);
+  assert.equal(await refusedUpgrade(control, { cookie, origin: "https://other.test" }), 403);
+  assert.equal(
+    await refusedUpgrade(control, { cookie: browserSessionCookie(owner, { org: "other-org" }), origin }),
+    401,
+  );
+  assert.equal(await refusedUpgrade(control, { cookie }), 403);
+  assert.equal((await get(previewUrl.replace(published.id, randomUUID()))).status, 404);
+  const actor = { id: owner, type: "internal" };
+  const request = {
+    actor,
+    conversation: { kind: "dm", threadRef, audience: [actor] },
+    origin: { kind: "human" },
+    surface: "web",
+    text: "Use my Linux desktop.",
+  };
+  const { run } = await built.runs.enqueue({ sessionId: threadRef, request });
   const active = await built.runs.claimById(run.id, "desktop-smoke", 600000);
   const claims = {
     actorId: alias,
     scopeId: personalScope(owner),
+    sessionId: session.id,
     threadRef,
     runId: run.id,
     runLeaseToken: active.leaseToken,
@@ -231,105 +208,88 @@ test("owner and agent edit one Linux guest across an app restart", async (t) => 
     fetch(`http://127.0.0.1:${port}/v1/apps/${published.id}/linux-desktop`, {
       method: "POST",
       headers: {
-        "x-agent-capability": await mintCapabilityToken({ ...claims, ...extra }, secret),
+        "x-agent-capability": await mintCapabilityToken({ ...claims, ...extra }, capabilitySecret),
         "content-type": "application/json",
       },
       body: JSON.stringify(body),
     });
-  async function agent(body) {
-    const r = await post(body);
-    if (!r.ok) throw Error(`agent ${r.status}: ${await r.text()}`);
-    return Buffer.from(await r.arrayBuffer());
-  }
-  assert.equal(await viewerStatus(port, host, null), 401);
-  assert.equal(await viewerStatus(port, host, browserSessionCookie("qa-unrelated")), 403);
-  assert.equal(await viewerStatus(port, host, browserSessionCookie(owner, { appOnly: true })), 403);
   for (const extra of [
     { botActor: true },
     { personAuthority: false },
+    { ephemeral: true },
+    { sessionId: randomUUID() },
     { origin: "cron" },
     { scopeId: "channel:qa" },
     { runLeaseToken: "stale" },
-    { actorId: "qa-unrelated", scopeId: personalScope("qa-unrelated") },
+    { runAttempt: active.attempts + 1 },
+    { actorId: other, scopeId: personalScope(other) },
   ])
     assert.equal((await post({ action: "screen" }, extra)).status, 403);
-  console.log("Anonymous/unrelated viewer upgrades and non-owner-turn agent requests refused.");
-  const tlsDir = mkdtempSync(join(tmpdir(), "qm-linux-desktop-tls-"));
-  t.after(() => rmSync(tlsDir, { recursive: true, force: true }));
-  const key = join(tlsDir, "key"),
-    cert = join(tlsDir, "cert");
-  execFileSync(
-    "openssl",
-    [
-      "req",
-      "-x509",
-      "-newkey",
-      "rsa:2048",
-      "-nodes",
-      "-days",
-      "1",
-      "-subj",
-      `/CN=${host}`,
-      "-keyout",
-      key,
-      "-out",
-      cert,
-    ],
-    { stdio: "ignore" },
-  );
-  const tls = tlsServer({ key: readFileSync(key), cert: readFileSync(cert) }, (s) => {
-    const up = connect(port, "127.0.0.1");
-    up.on("error", () => s.destroy());
-    s.on("error", () => up.destroy());
-    s.pipe(up).pipe(s);
-    s.on("close", () => up.destroy());
-  });
-  const b = await browser(t, host, await listen(tls));
-  try {
-    await b.open(alias);
-    await see("01-owner.png", b.screenshot, /Alpine Linux desktop/i, evidence);
-    assert.ok(await b.canvas());
-    await b.type("mousepad /root/handoff.txt\uE007");
-    const screen = () => agent({ action: "screen" });
-    await see("02-editor.jpg", screen, /Document\s+Help/i, evidence);
-    const env = {
-      ...process.env,
-      AGENT_API_URL: `http://127.0.0.1:${port}`,
-      AGENT_API_TOKEN: await mintCapabilityToken(claims, secret),
-    };
-    for (const input of [
-      ["type", "shared guest proof"],
-      ["key", "ctrl", "s"],
-    ]) {
-      const proc = spawn("python3", ["skills-seed/linux-desktop/control.py", published.id, ...input], {
-        env,
-        stdio: "inherit",
-      });
-      assert.equal(await new Promise((resolve, reject) => proc.once("error", reject).once("close", resolve)), 0);
-    }
-    await see("03-human-after-agent-input.png", b.screenshot, /shared guest proof/i, evidence);
-    await built.app.archiveApp(published.id);
-    await built.app.restoreApp(published.id, owner);
-    await b.open(owner);
-    await see("04-restarted.png", b.screenshot, /Alpine Linux desktop/i, evidence);
-    assert.ok(await b.canvas());
-    const [checksum, bytes] = execFileSync("cksum", { input: "shared guest proof", encoding: "utf8" })
-      .trim()
-      .split(/\s+/);
-    await b.type("cksum /root/handoff.txt\uE007");
-    await see("05-guest-file-checksum.jpg", screen, new RegExp(`${checksum}\\s+${bytes}\\b`), evidence);
-    await b.type("mousepad /root/handoff.txt\uE007");
-    await see("06-persisted.jpg", screen, /Document\s+Help/i, evidence);
-    console.log(
-      "Human opened Mousepad through noVNC. Agent typed and saved. The file reopened after replacing the app container and rebooting Linux.",
-    );
-  } catch (error) {
-    console.error("Synthetic browser state:", await b.diagnostics());
-    console.error("Synthetic browser errors:", await b.errors());
-    writeFileSync(join(evidence, "diagnostic-guest.jpg"), await agent({ action: "screen" }));
-    throw error;
-  } finally {
-    await b.close();
-    tls.close();
+  assert.equal((await post({ action: "keys", chords: Array(129).fill(["a"]) })).status, 400);
+  await built.sessions.addParticipant(session.id, other);
+  assert.equal((await get(listing)).status, 404);
+  assert.equal((await get(previewUrl)).status, 404);
+  assert.equal(await refusedUpgrade(control, { cookie, origin }), 404);
+  assert.equal((await post({ action: "screen" })).status, 403);
+  await built.sessions.removeParticipant(session.id, other);
+  async function screen() {
+    const res = await get(previewUrl);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("content-type"), "image/jpeg");
+    assert.equal(res.headers.get("cache-control"), "no-store");
+    const frame = Buffer.from(await res.arrayBuffer());
+    assert.equal(frame.readUInt16BE(), 0xffd8);
+    return frame;
   }
+  await see("01-owner-preview.jpg", screen, /Alpine Linux desktop/i);
+  assert.equal((await post({ action: "key", keys: ["shift"] })).status, 200);
+  const viewer = await openRfb(control, cookie, origin);
+  try {
+    assert.equal(await refusedUpgrade(control, { cookie, origin }), 409);
+    for (const input of [
+      { action: "key", keys: ["ret"] },
+      { action: "keys", chords: [["a"]] },
+      { action: "pointer", x: 0, y: 0, click: true },
+    ])
+      assert.equal((await post(input)).status, 409);
+    viewer.type("mousepad /root/handoff.txt\n");
+    await see("02-editor.jpg", screen, /Document\s+Help/i);
+  } finally {
+    await viewer.close();
+  }
+  const env = {
+    ...process.env,
+    AGENT_API_URL: `http://127.0.0.1:${port}`,
+    AGENT_API_TOKEN: await mintCapabilityToken(claims, capabilitySecret),
+  };
+  for (const args of [
+    ["type", "shared guest proof"],
+    ["key", "ctrl", "s"],
+  ])
+    await promisify(execFile)("python3", ["skills-seed/linux-desktop/control.py", published.id, ...args], { env });
+  await see("03-agent-edit.jpg", screen, /shared guest proof/i);
+  await built.app.archiveApp(published.id);
+  assert.deepEqual(await (await get(listing)).json(), { targets: [] });
+  await built.app.restoreApp(published.id, owner);
+  await see("04-restarted.jpg", screen, /Alpine Linux desktop/i);
+  const again = await openRfb(control, cookie, origin);
+  try {
+    again.type("mousepad /root/handoff.txt\n");
+    await see("05-persisted.jpg", screen, /shared guest proof/i);
+  } finally {
+    await again.close();
+  }
+  assert.ok(await built.runs.complete(run.id, active.leaseToken, { status: "ok" }));
+  assert.equal((await post({ action: "key", keys: ["ret"] })).status, 403);
+  const wake = await built.runs.enqueue({
+    sessionId: threadRef,
+    request: { ...request, sessionSenderId: "other-session" },
+  });
+  const live = await built.runs.claimById(wake.run.id, "desktop-smoke", 60000);
+  assert.ok(live);
+  assert.equal(
+    (await post({ action: "screen" }, { runId: live.id, runAttempt: live.attempts, runLeaseToken: live.leaseToken }))
+      .status,
+    403,
+  );
 });

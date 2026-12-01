@@ -7,10 +7,16 @@ export function isLinuxDesktop(app: PublishedApp | null): boolean {
   return currentVersionOf(app)?.entrypoint === LINUX_DESKTOP_ENTRYPOINT;
 }
 
-export function privateDesktopHome(app: PublishedApp): boolean {
-  return !app.public && inPublisherLibrary(app) && (!app.createdInScope || app.createdInScope === app.ownerScopeId);
+export function privateDesktopHome(
+  app: Pick<PublishedApp, "createdInScope" | "ownerScopeId" | "createdBy" | "public">,
+): boolean {
+  return !app.public && inPublisherLibrary(app) && app.createdInScope === app.ownerScopeId;
 }
 
-export function desktopIdentityKey(viewerKey: string): string {
-  return createHmac("sha256", viewerKey).update("linux-desktop").digest("hex");
+export function desktopViewerKey(secret: string, appId: string): string {
+  return createHmac("sha256", secret).update(`linux-desktop:${appId}`).digest("base64url");
+}
+
+export function desktopIdentityKey(secret: string, appId: string): string {
+  return createHmac("sha256", desktopViewerKey(secret, appId)).update("linux-desktop").digest("hex");
 }

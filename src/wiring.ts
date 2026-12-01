@@ -157,6 +157,7 @@ import { createWebhookStore, type WebhookHistory } from "./webhooks/webhook-stor
 import { createWebhookReceiver, type WebhookReceiver } from "./webhooks/webhook-receiver.ts";
 import { createDeployStore, deployTouchDebounceMs, type PublishedApp, type AppDraft } from "./deploy/deploy-store.ts";
 import { viewerIdentityKey } from "./deploy/access-token.ts";
+import { desktopViewerKey, isLinuxDesktop } from "./deploy/linux-desktop.ts";
 import { appCredentialGrants, appCredentialSlugs } from "./deploy/app-credentials.ts";
 import { createDockerDeployProvider } from "./deploy/docker-deploy-provider.ts";
 import { createAwsDeployProvider, type StoredDeployBody } from "./deploy/aws-deploy-provider.ts";
@@ -1912,9 +1913,12 @@ export function buildApp(
       (identity.isInternal(identity.classify(email)) && identity.externalMember(email) !== undefined),
     managesArtifactHome,
     isOrgAdmin,
-    ...(deployGitSecret && deployGitBase
+    ...(deployGitSecret
       ? {
           appEnv: async (publishedApp: PublishedApp): Promise<Record<string, string>> => {
+            if (isLinuxDesktop(publishedApp))
+              return { VIEWER_IDENTITY_KEY: desktopViewerKey(deployGitSecret, publishedApp.id) };
+            if (!deployGitBase) return {};
             const orgScope = scopeId("org", config.orgId);
             const tenant = ambientTenant();
             const credentials = appCredentialSlugs(

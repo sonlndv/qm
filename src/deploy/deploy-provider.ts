@@ -16,6 +16,7 @@ interface DeployLiveEdit {
 
 export interface DeployProvider {
   readonly profile: DeployProfile;
+  readonly linuxDesktopImage?: string;
   apply(d: PublishedApp, version: AppVersion): Promise<DeployEndpoint>;
   reconcile?(d: PublishedApp, version: AppVersion, gitBundle: Uint8Array): Promise<DeployEndpoint>;
   liveEdit?(d: PublishedApp, version: AppVersion, edit: DeployLiveEdit): Promise<boolean>;

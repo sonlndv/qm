@@ -1,0 +1,17 @@
+#!/bin/busybox sh
+set -eu
+bb=/bin/busybox
+$bb mount -t proc proc /proc
+$bb mount -t sysfs sysfs /sys
+$bb mount -t devtmpfs devtmpfs /dev
+/sbin/modprobe virtio_blk
+/sbin/modprobe ext4
+$bb mkdir -p /mnt
+$bb mount -t ext4 -o noinit_itable /dev/vda /mnt
+/usr/sbin/resize2fs /dev/vda
+$bb cp -n /no-blank.conf /mnt/etc/X11/xorg.conf.d/99-qm-no-blank.conf
+$bb umount /mnt
+$bb umount /dev
+$bb umount /sys
+$bb umount /proc
+exec /init

@@ -6,15 +6,22 @@ import { join } from "node:path";
 import { createDeployStore } from "../src/deploy/deploy-store.ts";
 import { createDeployService } from "../src/deploy/deploy-service.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
+import { createDockerDeployProvider } from "../src/deploy/docker-deploy-provider.ts";
+import { LINUX_DESKTOP_ENTRYPOINT } from "../src/deploy/linux-desktop.ts";
 import { scopeId } from "../src/types.ts";
 import type { DeployProvider } from "../src/deploy/deploy-provider.ts";
 import type { PublishedApp, AppVersion } from "../src/deploy/deploy-store.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
 import { testDeployBackings, testDatabaseUrl } from "./support/test-database.ts";
 import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
+import { ambientTenant } from "../src/tenants/context.ts";
+import { deployRef, encodeRef } from "../src/acl/resource-ref.ts";
 const tmp = () => mkdtempSync(join(tmpdir(), "deployment-env-"));
 
-function svc(appEnv?: (publishedApp: PublishedApp) => Promise<Record<string, string>>) {
+function svc(
+  appEnv?: (publishedApp: PublishedApp) => Promise<Record<string, string>>,
+  deployProvider?: DeployProvider,
+) {
   const deployStore = createDeployStore(testDeployBackings());
   let applied: AppVersion | undefined;
   const provider: DeployProvider = {
@@ -25,18 +32,20 @@ function svc(appEnv?: (publishedApp: PublishedApp) => Promise<Record<string, str
     },
     destroy: async () => {},
   };
+  const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()));
   const service = createDeployService({
     ...singleProcessDeps(),
     deployStore,
-    provider,
+    provider: deployProvider ?? provider,
     auditLog: { record() {}, events: async () => [], tail: async () => [] },
-    acl: createAclStore(createPostgresGrantStore(testDatabaseUrl())),
+    acl,
     deployDir: tmp(),
     ...(appEnv ? { appEnv } : {}),
   });
   return {
     service,
     deployStore,
+    acl,
     get applied() {
       return applied;
     },
@@ -97,4 +106,108 @@ test("deploy-service: redeploy inherits the current version's env and home files
 
   await s.service.redeploy(d.id, { entrypoint: "node x", files: [], stampEnv: { STAMP: "s" } });
   assert.deepEqual((await versionAt(6)).env, { DB_URL: "postgres://two", STAMP: "s" }, "stampEnv merges on top");
+});
+
+test("a Linux desktop can only use its original private volume and the local Docker image", async () => {
+  const owner = scopeId("personal", "U1");
+  const input = {
+    ownerScopeId: owner,
+    createdInScope: owner,
+    createdBy: "U1",
+    entrypoint: LINUX_DESKTOP_ENTRYPOINT,
+    files: [],
+  };
+  const env = async () => ({ VIEWER_IDENTITY_KEY: "test" });
+  const other = svc(env);
+  await assert.rejects(other.service.deploy({ ...input, name: "desk" }), /local Docker/);
+  assert.equal(await other.service.getApp("desk"), null);
+  let create: string[] = [];
+  const docker = createDockerDeployProvider({
+    basePort: 9317,
+    dockerExec: async (args) => {
+      if (args[0] === "create") create = args;
+      return { code: 0, stdout: "", stderr: "" };
+    },
+  });
+  await assert.rejects(
+    svc(undefined, docker).service.deploy({ ...input, env: { VIEWER_IDENTITY_KEY: "self" } }),
+    /signing key/,
+  );
+  const { service, deployStore } = svc(env, docker);
+  const actor = { createdBy: "U1", signOff: async () => true };
+  const recipient = scopeId("personal", "U2");
+  await assert.rejects(service.deploy({ ...input, createdInScope: recipient }), /private personal/);
+  const desk = await service.deploy({ ...input, name: "desk", env: { VIEWER_IDENTITY_KEY: "self", UNTRUSTED: "bad" } });
+  assert.ok(create.includes("--pull=never") && create.includes("qm-linux-desktop:lease-v1"));
+  assert.ok(create.includes("VIEWER_IDENTITY_KEY=test") && !create.includes("UNTRUSTED=bad"));
+  assert.deepEqual(desk.endpoint, { host: "127.0.0.1", port: 9317, image: "qm-linux-desktop:lease-v1" });
+  assert.deepEqual(
+    (await service.privateLinuxDesktops("U1")).map((d) => d.id),
+    [desk.id],
+  );
+  assert.deepEqual(await service.privateLinuxDesktops("U2", desk.id), []);
+  assert.deepEqual(await service.privateLinuxDesktops("U1", "desk"), []);
+  for (const p of ["read", "write"] as const)
+    await assert.rejects(service.shareApp(desk.id, recipient, p, actor), { code: "forbidden" });
+  await assert.rejects(service.setAppPublic(desk.id, true, actor), { code: "forbidden" });
+  await assert.rejects(service.transferAppOwner(desk.id, recipient, { callerId: "U1" }), { code: "forbidden" });
+  await assert.rejects(service.redeploy(desk.id, { entrypoint: "x", files: [] }), { code: "forbidden" });
+  assert.equal((await deployStore.get(desk.id))!.currentVersion, 1);
+  const ordinary = await service.deploy({ ...input, entrypoint: "x" });
+  await service.shareApp(ordinary.id, recipient, "write", actor);
+  await assert.rejects(service.redeploy(ordinary.id, input), { code: "forbidden" });
+  assert.equal((await deployStore.get(ordinary.id))!.currentVersion, 1);
+});
+
+test("first owner access replaces a legacy local desktop, never proxies its old endpoint, and preserves its volume", async () => {
+  const mounts: string[] = [];
+  const docker = createDockerDeployProvider({
+    basePort: 9320,
+    dockerExec: async (args) => {
+      if (args[0] === "create") mounts.push(args[args.indexOf("-v") + 1]!);
+      return { code: 0, stdout: args[0] === "ps" ? `${args[3]!.slice(5)}\tbridge` : "", stderr: "" };
+    },
+  });
+  const { service, deployStore, acl } = svc(async () => ({ VIEWER_IDENTITY_KEY: "test" }), docker);
+  const owner = scopeId("personal", "U1");
+  const desk = await deployStore.create({
+    ownerScopeId: owner,
+    createdInScope: owner,
+    createdBy: "U1",
+    entrypoint: LINUX_DESKTOP_ENTRYPOINT,
+    snapshotDir: "/unused",
+  });
+  await deployStore.setAppliedVersion(desk.id, 1);
+  await deployStore.setStatus(desk.id, "running");
+  await deployStore.setEndpoint(desk.id, { host: "remote.example", port: 443 });
+  assert.deepEqual(await service.privateLinuxDesktops("U1"), []);
+  await deployStore.setEndpoint(desk.id, { host: "127.0.0.1", port: 10000 });
+  const recipient = scopeId("personal", "U2");
+  await acl.grant(ambientTenant(), {
+    ownerScopeId: owner,
+    ref: encodeRef(deployRef(desk.id)),
+    granteeScopeId: recipient,
+    permission: "write",
+    grantedBy: "U1",
+  });
+  assert.deepEqual(await service.privateLinuxDesktops("U1"), []);
+  await assert.rejects(service.redeploy(desk.id, { entrypoint: LINUX_DESKTOP_ENTRYPOINT, files: [] }), {
+    code: "forbidden",
+  });
+  await service.shareApp(desk.id, recipient, null, { createdBy: "U1" });
+  const expected = {
+    status: "ok",
+    id: desk.id,
+    endpoint: { host: "127.0.0.1", port: 9320, image: "qm-linux-desktop:lease-v1" },
+  };
+  assert.equal((await service.privateLinuxDesktops("U1"))[0]?.id, desk.id);
+  assert.deepEqual(await service.reachApp(desk.id, "U1"), expected);
+  assert.deepEqual(await service.reachApp(desk.id, "U1"), expected);
+  assert.deepEqual(mounts, [`agent-deploy-${desk.id.slice(0, 12)}-data:/data`]);
+  await service.archiveApp(desk.id);
+  assert.deepEqual(await service.privateLinuxDesktops("U1"), []);
+  const mixed = await deployStore.addVersion(desk.id, { entrypoint: "x", snapshotDir: "/unused" });
+  await deployStore.setCurrentVersion(desk.id, 1);
+  await assert.rejects(service.rollbackApp(desk.id, mixed.version), { code: "forbidden" });
+  assert.equal((await deployStore.get(desk.id))!.currentVersion, 1);
 });

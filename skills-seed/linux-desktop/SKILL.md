@@ -1,6 +1,6 @@
 ---
 name: linux-desktop
-description: Work beside the person in one live, private graphical Linux VM. Use only on request, in the owner's personal QM web conversation, on an installation with the local desktop image and signed app subdomains.
+description: Preview and control a private graphical Linux VM from the owner's personal QM web chat.
 ---
 
 # Linux desktop
@@ -23,9 +23,11 @@ Call `apps` with `action: "publish"`, the printed workspace-relative `dir`, a ne
 /usr/bin/python3 -I /opt/qm-linux-desktop/server.py
 ```
 
-The Docker app provider starts the operator's installed image, not code from the sandbox. Return only the signed-in QM **app subdomain** link, never an IP, a port, an external viewer, or a share token. If only a `/d/` link exists, the operator must configure isolated app subdomains before use. Never change sharing, egress, grants or provider settings to make it work.
+Tell the owner the desktop name. In the same chat, open **Screen** and choose **Private desktop**. If several desktops appear, select the named one. The preview shows the live guest without taking the keyboard or pointer. No app subdomain, port, share token or external viewer is needed.
 
-The owner can type and click directly in noVNC. Wait for a desktop before acting. Ask the person to pause their input while you type. The first boot copies the guest disk and starts Linux; reopening the same running app does not reset the machine. Saving in the guest writes to this app's durable volume. Normal app stop/restart retains it. A new app gets a new disk.
+Choose **Take control** to type and click. Only one controller can write at a time, including other tabs and the agent. Choose **Release control**, or close the panel, to let the agent act again. Other previews stay read-only.
+
+Wait for the terminal or editor to appear before sending input. Reopening the same app keeps the guest running. Files saved in the guest survive app restarts. A new app gets a separate disk.
 
 ## Act in the same VM
 
@@ -39,12 +41,18 @@ python3 skills/linux-desktop/control.py "$APP_ID" pointer 10000 6000 --click
 python3 skills/linux-desktop/control.py "$APP_ID" key ctrl s
 ```
 
-`type` uses US keyboard characters. `key` sends a QEMU key chord. `pointer` uses a 0–32767 scale on both axes. The client sends only `screen`, `key` or `pointer` to `POST /v1/apps/:id/linux-desktop`; the guest has no shell endpoint.
+`type` sends ordered US keyboard chords in batches of up to 128. Each batch requires the current turn's authority. If a batch fails, inspect the screen before continuing. `key` sends one QEMU key chord. `pointer` uses a 0–32767 scale on each axis. The client sends only `screen`, `key`, `keys` or `pointer` to `POST /v1/apps/:id/linux-desktop`. There is no shell endpoint.
 
-A refused request means stop, not retry as another user. No shared chat, automation, impersonation, or read grant authorizes control. Never grant someone app write access: it allows replacing the server and reading the guest disk. An app that has been shared should not be reused for private data even if sharing is later removed.
+If input returns `409 desktop_control_busy`, do not retry it automatically. The owner can release control and ask you to continue. You can still inspect the screen. For an authorization refusal, stop. Do not retry with another identity or change sharing, egress or provider settings.
 
 ## Operator prerequisites
 
-Local x86-64 Linux, Docker app provider, a working signed QM app-subdomain gateway with app-scoped viewer keys, and a private app data volume. Build the optional image on the Docker host with `docker build -t qm-linux-desktop:local local/linux-desktop`. Check disk, available memory and CPU first. This uses QEMU software emulation (TCG), not KVM or a privileged container. No changes to existing app images, grants or egress are needed. Build-time dependencies come from Debian and Alpine package repositories; the running guest is offline.
+Use local x86-64 Linux, the Docker app provider, a QM signing key and a private app data volume. Before upgrading core, build the matching image on the Docker host with `docker build -t qm-linux-desktop:lease-v1 local/linux-desktop`. Redeploy existing desktops with that image and their existing volumes. No app subdomain is required for chat control.
 
-Run `scripts/linux-desktop-smoke.sh` from a checkout with Node dependencies installed, Docker, Chromium, its matching ChromeDriver, OpenSSL, Python 3 and Tesseract. It boots a synthetic guest, drives a native editor through the app gateway and agent control endpoint, restarts the app, and checks the saved text. The command prints the review capture directory and removes its test database, runtime and guest volume.
+Check the backing volume's free space or quota before startup. At boot the sparse guest disk and its ext4 filesystem grow to use available capacity. They never shrink. Capacity is not reserved. Other writers can still exhaust a shared volume. Back up the app volume with the desktop stopped.
+
+The guest uses QEMU software emulation without KVM or a privileged container. Build-time packages come from Debian and Alpine. The running guest has no network adapter.
+
+Run `scripts/linux-desktop-smoke.sh` from a checkout with Node dependencies installed, Docker, OpenSSL, Python 3 and Tesseract. It exercises chat preview, exclusive control, release and saved guest files after restart. The command prints the review capture directory and removes its test database, runtime and guest volume.
+
+To check the guest's controller directly, use an idle, disposable desktop container. Run `docker exec -i "$CONTAINER" python3 - < local/linux-desktop/tests/controller.py`. The test claims control, checks read-only previews and verifies release after the owner's credential expires.

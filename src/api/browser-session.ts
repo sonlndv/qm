@@ -17,6 +17,9 @@ import type { Tenant } from "../tenants/context.ts";
 export const API_ALIASES: ReadonlyMap<string, string> = new Map([
   ["GET /api/sessions", "/v1/sessions"],
   ["GET /api/sessions/row", "/v1/sessions/row"],
+  ["GET /api/sessions/:id/computer/desktop", "/v1/sessions/:id/computer/desktop"],
+  ["GET /api/sessions/:id/computer/desktop/:app/preview", "/v1/sessions/:id/computer/desktop/:app/preview"],
+  ["GET /api/sessions/:id/computer/desktop/:app/control", "/v1/sessions/:id/computer/desktop/:app/control"],
   ["GET /api/sessions/:id/children", "/v1/sessions/:id/children"],
   ["GET /api/sessions/:id/side-chats", "/v1/sessions/:id/side-chats"],
   ["GET /api/sessions/:id/approvals", "/v1/sessions/:id/approvals"],

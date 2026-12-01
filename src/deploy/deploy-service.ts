@@ -3,6 +3,7 @@ import { notifyAppShared } from "./share-notice.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import { EMBED_ANCESTORS_HINT, parseEmbedAncestors } from "./embed-ancestors.ts";
 import { appShareScope } from "./email-access.ts";
+import { LINUX_DESKTOP_ENTRYPOINT, privateDesktopHome } from "./linux-desktop.ts";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join, dirname, resolve, relative, isAbsolute } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -126,6 +127,7 @@ export interface DeployService {
   setAppSeedHash(id: string, seedHash: string): Promise<void>;
   appUrl?(d: PublishedApp): string | undefined;
   listApps(): Promise<PublishedApp[]>;
+  privateLinuxDesktops(owner: string, id?: string): Promise<PublishedApp[]>;
   rollbackApp(id: string, version: number, options?: { alwaysOn?: boolean; actor?: string }): Promise<void>;
   archiveApp(id: string): Promise<void>;
   restoreApp(id: string, actorId?: string): Promise<PublishedApp>;
@@ -265,6 +267,12 @@ function requiredEntrypoint(input: string | undefined, d: PublishedApp | null): 
   return entrypoint;
 }
 
+const hasDesktopVersion = (d: PublishedApp) => d.versions.some((v) => v.entrypoint === LINUX_DESKTOP_ENTRYPOINT);
+
+function assertNotDesktop(d: PublishedApp): void {
+  if (hasDesktopVersion(d)) throw new DeployAccessError("forbidden", "A Linux desktop cannot be shared or transferred");
+}
+
 export function createDeployService(deps: DeployServiceDeps): DeployService {
   const leaderLease = deps.leaderLease;
   const advisoryLock = deps.advisoryLock;
@@ -278,6 +286,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     grantedBy: string,
   ) {
     if (permission === null) return;
+    assertNotDesktop(d);
     if (d.connectors && !samePerson(d.createdBy, grantedBy))
       throw new DeployAccessError(
         "forbidden",
@@ -314,8 +323,33 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     return deployQueue(id, () => advisoryLock.withLock(`deploy:${id}`, fn));
   }
 
+  function assertDesktopHome(d: Pick<PublishedApp, "ownerScopeId" | "createdBy" | "createdInScope" | "public">) {
+    if (!deps.provider.linuxDesktopImage || !deps.appEnv)
+      throw new Error("Linux desktop requires local Docker and a configured signing key");
+    if (!privateDesktopHome(d))
+      throw new DeployAccessError("forbidden", "Linux desktop requires a private personal app");
+  }
+
+  async function assertRuntime(d: PublishedApp, entrypoint: string) {
+    const desktop = entrypoint === LINUX_DESKTOP_ENTRYPOINT;
+    if (d.versions.some((v) => (v.entrypoint === LINUX_DESKTOP_ENTRYPOINT) !== desktop))
+      throw new DeployAccessError(
+        "forbidden",
+        "Create a separate app to change between a Linux desktop and an ordinary app",
+      );
+    if (!desktop) return;
+    assertDesktopHome(d);
+    if ((await grantsOn(ambientTenant(), d)).length)
+      throw new DeployAccessError("forbidden", "Remove all app shares before publishing a Linux desktop");
+  }
+
   const withAppEnv = async (d: PublishedApp, version: AppVersion): Promise<AppVersion> => {
+    await assertRuntime(d, version.entrypoint);
     const appEnv = await deps.appEnv?.(d);
+    if (version.entrypoint === LINUX_DESKTOP_ENTRYPOINT) {
+      if (!appEnv?.VIEWER_IDENTITY_KEY) throw new Error("Linux desktop requires a configured signing key");
+      return { ...version, env: { VIEWER_IDENTITY_KEY: appEnv.VIEWER_IDENTITY_KEY } };
+    }
     return appEnv && Object.keys(appEnv).length ? { ...version, env: { ...version.env, ...appEnv } } : version;
   };
 
@@ -328,7 +362,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       endpoint = await deps.provider.reconcile(d, version, await deps.deployStore.bundleOf(id, version.commit));
     } else {
       let materialized = version;
-      if (version.commit) {
+      if (version.commit && version.entrypoint !== LINUX_DESKTOP_ENTRYPOINT) {
         const files = await deps.deployStore.filesOf(id, version.commit);
         materialized = { ...version, snapshotDir: await snapshotFiles(deps.deployDir, files) };
       }
@@ -414,20 +448,54 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     ).map((f) => ({ path: f.path, data: bytes(f.data) })),
   });
 
-  const liveEndpoint = async (d: PublishedApp): Promise<DeployEndpoint | null> => {
-    if (!deps.provider.resolveEndpoint || d.endpoint == null) return d.endpoint;
+  function desktopForOwner(d: PublishedApp, owner: string) {
     const version = currentVersionOf(d);
-    if (!version) return d.endpoint;
-    const resolved = await deps.provider.resolveEndpoint(d, version);
-    if (resolved) {
-      if (!endpointsEqual(resolved, d.endpoint)) await deps.deployStore.setEndpoint(d.id, resolved);
-      return resolved;
+    if (
+      !deps.provider.linuxDesktopImage ||
+      !deps.appEnv ||
+      d.status === "archived" ||
+      !samePerson(d.createdBy, owner) ||
+      !privateDesktopHome(d) ||
+      !version ||
+      version.version !== d.appliedVersion ||
+      !d.versions.every((v) => v.entrypoint === LINUX_DESKTOP_ENTRYPOINT)
+    )
+      return false;
+    if (version.image !== undefined) return version.image === deps.provider.linuxDesktopImage;
+    return (
+      d.status === "running" &&
+      !d.endpoint?.publicUrl &&
+      (d.endpoint?.host === "127.0.0.1" || d.endpoint?.host === `agent-deploy-${d.id.slice(0, 12)}`)
+    );
+  }
+
+  function needsDesktopPlacement(d: PublishedApp) {
+    return (
+      hasDesktopVersion(d) &&
+      (d.status === "stopped" ||
+        !d.endpoint?.image ||
+        d.endpoint.image !== deps.provider.linuxDesktopImage ||
+        currentVersionOf(d)?.image !== d.endpoint.image)
+    );
+  }
+
+  const liveEndpoint = async (d: PublishedApp): Promise<DeployEndpoint | null> => {
+    if (!needsDesktopPlacement(d)) {
+      if (!deps.provider.resolveEndpoint || d.endpoint == null) return d.endpoint;
+      const version = currentVersionOf(d);
+      if (!version) return d.endpoint;
+      const resolved = await deps.provider.resolveEndpoint(d, version);
+      if (resolved) {
+        if (!endpointsEqual(resolved, d.endpoint)) await deps.deployStore.setEndpoint(d.id, resolved);
+        return resolved;
+      }
     }
     return withDeployLock(d.id, async () => {
       const cur = await deps.deployStore.get(d.id);
-      if (cur?.status !== "running") return null;
-      const v = currentVersionOf(cur) ?? version;
-      const again = await deps.provider.resolveEndpoint!(cur, v);
+      if (!cur || cur.status === "archived" || (cur.status === "stopped" && !hasDesktopVersion(cur))) return null;
+      const v = currentVersionOf(cur);
+      if (!v) return null;
+      const again = needsDesktopPlacement(cur) ? null : await deps.provider.resolveEndpoint?.(cur, v);
       if (again) {
         if (!endpointsEqual(again, cur.endpoint)) await deps.deployStore.setEndpoint(cur.id, again);
         return again;
@@ -506,6 +574,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     assertShareAllowed,
 
     async deploy(input) {
+      if (input.entrypoint === LINUX_DESKTOP_ENTRYPOINT) assertDesktopHome(input);
       if (input.name !== undefined) {
         validateName(input.name);
         if (await deps.deployStore.getByName(input.name)) throw new Error(`app name taken: ${input.name}`);
@@ -556,6 +625,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       return withDeployLock(id, async () => {
         const before = await deps.deployStore.get(id);
         if (!before) throw new Error(`unknown app: ${id}`);
+        await assertRuntime(before, input.entrypoint);
         await withdrawLoanUnlessPublisher(before, input.actor);
         const current = currentVersionOf(before);
         assertAppSize(fileSizes(input.files), deps.provider.profile.maxAppBytes);
@@ -603,13 +673,27 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       return deps.deployStore.list();
     },
 
+    async privateLinuxDesktops(owner, id) {
+      if (!deps.provider.linuxDesktopImage || !deps.appEnv || !owner) return [];
+      const scope = personalScope(owner);
+      const apps = id === undefined ? await deps.deployStore.inOwnerScope(scope) : [await deps.deployStore.get(id)];
+      const desktops = apps.filter(
+        (d): d is PublishedApp => !!d && d.ownerScopeId === scope && desktopForOwner(d, owner),
+      );
+      if (!desktops.length) return [];
+      const resources = desktops.map((d) => ({ ownerScopeId: scope, ref: appRef(d.id) }));
+      const shared = new Set((await deps.acl.find(ambientTenant(), { resources })).map((g) => g.ref));
+      return desktops.filter((d) => !shared.has(appRef(d.id)));
+    },
+
     async rollbackApp(id, version, options) {
       return withDeployLock(id, async () => {
         const before = await deps.deployStore.get(id);
+        const v = before?.versions.find((v) => v.version === version);
+        if (before && v) await assertRuntime(before, v.entrypoint);
         if (before) await withdrawLoanUnlessPublisher(before, options?.actor);
         await deps.deployStore.deleteDraft(id);
         await deps.deployStore.setCurrentVersion(id, version);
-        const v = await deps.deployStore.versionOf(id, version);
         const d = await deps.deployStore.get(id);
         if (!d || !v) return;
         const endpoint = await applyVersion(id, v, options?.alwaysOn);
@@ -777,6 +861,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       const d = (await deps.deployStore.get(idOrName)) ?? (await deps.deployStore.getByName(idOrName));
       if (!d) throw new DeployAccessError("not_found", `no such app: ${idOrName}`);
       await this.assertAppOwner(d, actor);
+      if (isPublic) assertNotDesktop(d);
       if (isPublic && !(await externalSharingAllowed(d.ownerScopeId)))
         throw new DeployAccessError("external_sharing_disabled", EXTERNAL_APP_SHARING_OFF);
       if (isPublic && deps.publicLinksAvailable === false)
@@ -827,8 +912,14 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
 
     async reachApp(idOrName, principalId, opts = {}): Promise<Reach> {
       const d = (await deps.deployStore.get(idOrName)) ?? (await deps.deployStore.getByName(idOrName));
-      if (!d || d.status !== "running" || d.endpoint == null) return { status: "not_found" };
-      if (!opts.bypassAcl && !(await reachAllowed(d, principalId))) return { status: "denied" };
+      if (!d || d.status === "archived") return { status: "not_found" };
+      if (hasDesktopVersion(d)) {
+        if (!desktopForOwner(d, principalId) || (await grantsOn(ambientTenant(), d)).length)
+          return { status: "denied" };
+      } else {
+        if (d.status !== "running" || d.endpoint == null) return { status: "not_found" };
+        if (!opts.bypassAcl && !(await reachAllowed(d, principalId))) return { status: "denied" };
+      }
       const endpoint = await liveEndpoint(d);
       if (!endpoint) return { status: "not_found" };
       await deps.deployStore.touch(d.id, Date.now()).catch((e) => swallow("deploy reach touch", e));
@@ -1103,6 +1194,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         throw new DeployAccessError("forbidden", `only the owner can transfer "${d.name ?? d.id}"`);
       }
       if (d.ownerScopeId === toScope) return d;
+      assertNotDesktop(d);
       if (toScope !== scopeId("personal", d.createdBy))
         await withdrawLoan(d, actor.callerId, "withdrawn: the app moved out of its publisher's library");
       const ref = appRef(d.id);

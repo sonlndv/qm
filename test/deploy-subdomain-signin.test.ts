@@ -61,18 +61,14 @@ function mintPortalSession(
 
 test("portalSession: verifies, and rejects tampering, expiry, wrong kind, wrong secret", () => {
   const good = mintPortalSession("alice@example.com");
-  assert.deepEqual(portalSession(`portal_session=${good}`, SESSION_SECRET), {
-    sub: "alice@example.com",
-    appOnly: false,
-  });
-  assert.deepEqual(portalSession(`other=1; portal_session=${good}; x=2`, SESSION_SECRET), {
-    sub: "alice@example.com",
-    appOnly: false,
-  });
+  const session = portalSession(`portal_session=${good}`, SESSION_SECRET);
+  assert.equal(session?.sub, "alice@example.com");
+  assert.equal(session?.appOnly, false);
+  assert.deepEqual(portalSession(`other=1; portal_session=${good}; x=2`, SESSION_SECRET), session);
   assert.deepEqual(portalSession(`portal_session=${good}x`, SESSION_SECRET), null, "tampered signature");
   assert.deepEqual(
     portalSession(`portal_session=junk; portal_session=${good}`, SESSION_SECRET),
-    { sub: "alice@example.com", appOnly: false },
+    session,
     "an app's junk same-named cookie cannot shadow the real session",
   );
   assert.deepEqual(portalSession(`portal_session=${good}`, "other-secret"), null, "wrong secret");

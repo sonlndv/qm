@@ -5,6 +5,7 @@ export const FRAME_SESSION_COOKIE = "portal_session_x";
 export interface PortalViewerSession {
   sub: string;
   appOnly: boolean;
+  expiresAt: number;
   t?: string;
 }
 
@@ -53,6 +54,7 @@ function verifySessionToken(token: string, secret: string, now: number): PortalV
   return {
     sub: claims.sub,
     appOnly: claims.appOnly === true,
+    expiresAt: claims.exp * 1000,
     ...(typeof claims.t === "string" ? { t: claims.t } : {}),
   };
 }
