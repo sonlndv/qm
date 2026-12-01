@@ -252,7 +252,10 @@ test("a restarted core sends pending replies only to the signed-in person and re
         { kind: "AgentMessage", text: "é".repeat(4000) },
       );
     await reply();
+    await built.featureFlags.setEnabled("web_notifications", personalScope("other"), true, "test");
+    await push.save(testTenant, "other", { endpoint: endpoint + "/other", keys });
     await sessions.claimReplyNotifications(testTenant, session.id, ["other"], push.enqueue);
+    await built.featureFlags.setEnabled("web_notifications", personalScope("other"), false, "test");
     const claim = () => sessions.claimReplyNotifications(testTenant, session.id, [person], push.enqueue);
     await assert.rejects(
       sessions.claimReplyNotifications(testTenant, session.id, [person], async (client, claims) => {
@@ -268,11 +271,14 @@ test("a restarted core sends pending replies only to the signed-in person and re
     await owner.q("INSERT INTO tenants DEFAULT VALUES");
     await owner.q(`UPDATE tenants SET settings = settings || '{"serving":false}' WHERE id = $1`, [testTenant.id]);
     await worker.open();
-    await worker.work();
+    await worker.work(built.featureFlags);
     const queue = "web-reply-push";
     await boss.start();
     const pending = () => boss.findJobs<{ expiresAt?: number }>(queue, { queued: true });
     await settle(async () => (await pending()).some((job) => job.state === "retry"));
+    const otherJob = async () => (await boss.findJobs(queue, { data: { person: "other" } }))[0];
+    await settle(async () => (await otherJob())?.state === "completed");
+    assert.equal((await otherJob())?.state, "completed");
     const [paused] = await pending();
     assert.equal(paused?.state, "retry");
     assert.deepEqual(calls, []);

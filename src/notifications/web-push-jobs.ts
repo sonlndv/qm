@@ -1,11 +1,12 @@
 import type { Job } from "pg-boss";
+import type { FeatureFlagStore } from "../feature-flags.ts";
 import { poolBoss } from "../cron/job-queue.ts";
 import { queryPoolSize, type PgPool } from "../persistence/pg-pool.ts";
 import { msOf } from "../sessions/items.ts";
 import type { EnqueueReplyPush } from "../sessions/session-store.ts";
 import { inTenant } from "../tenants/claim.ts";
 import type { Tenant } from "../tenants/context.ts";
-import { WEB_PUSH_TTL_SECONDS } from "./reply-notifications.ts";
+import { webNotificationsOn, WEB_PUSH_TTL_SECONDS } from "./reply-notifications.ts";
 import { reportFailure } from "../util/errors.ts";
 
 const QUEUE = "web-reply-push";
@@ -64,7 +65,7 @@ export function createWebPushJobs(
         },
       );
   };
-  const deliver = async (job: Job<PushJob>, tenant: Tenant) => {
+  const deliver = async (job: Job<PushJob>, tenant: Tenant, featureFlags: FeatureFlagStore) => {
     const { person, sessionId, seq, subscriptionId } = job.data;
     const db = pool.forTenant(tenant);
     const [row] = (await db.q(
@@ -81,7 +82,7 @@ export function createWebPushJobs(
     if (!row) return;
     const expiresAt = job.data.expiresAt ?? Number(row.expiresAt);
     const ttl = Math.floor((expiresAt - Date.now()) / 1000);
-    if (ttl <= 0) return;
+    if (ttl <= 0 || !(await webNotificationsOn({ featureFlags }, person))) return;
     const outcome: PushOutcome = row.serving
       ? await send(tenant, sessionId, row, ttl, job.signal)
       : { status: "retry", error: new Error(`Tenant ${tenant.id} is not serving`) };
@@ -118,9 +119,9 @@ export function createWebPushJobs(
       });
       await boss.start();
     },
-    async work() {
+    async work(featureFlags: FeatureFlagStore) {
       await boss.work<PushJob>(QUEUE, { localConcurrency: Math.ceil(queryPoolSize() / 2) }, async ([job]) =>
-        inTenant(job!.data.tenantId, (tenant) => deliver(job!, tenant)),
+        inTenant(job!.data.tenantId, (tenant) => deliver(job!, tenant, featureFlags)),
       );
     },
     stopWork: () => boss.offWork(QUEUE),

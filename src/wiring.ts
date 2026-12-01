@@ -3035,7 +3035,7 @@ export function buildApp(
       replyNoticeSweeper.start();
       approvalDeliverySweeper.start();
       webTranscriptSweeper.start();
-      pushWorker = webPush?.work().catch(reportFailureAs("web push: start workers", undefined));
+      pushWorker = webPush?.work(featureFlags).catch(reportFailureAs("web push: start workers", undefined));
       genericChatDelivery?.start();
     };
     if (backgroundStopping)
