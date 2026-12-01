@@ -47,8 +47,9 @@ export function classifyWebPath(pathname: string, roots: readonly string[], brok
 }
 
 export function authBrokerMount(env: Readonly<Record<string, string | undefined>>) {
-  const raw = env.AUTH_BROKER_PREFIX ?? "/idp";
-  const prefix = raw.endsWith("/") ? raw.slice(0, -1) : raw;
-  const paths = env.AUTH_BROKER_UPSTREAM && prefix ? [prefix + "/authorize", prefix + "/verify"] : [];
-  return { prefix, paths };
+  const trimSlash = (value: string) => (value.endsWith("/") ? value.slice(0, -1) : value);
+  const prefix = trimSlash(env.AUTH_BROKER_PREFIX ?? "/idp");
+  const upstream = trimSlash(env.AUTH_BROKER_UPSTREAM ?? "");
+  const paths = upstream && prefix ? [prefix + "/authorize", prefix + "/verify"] : [];
+  return { prefix, upstream, paths };
 }

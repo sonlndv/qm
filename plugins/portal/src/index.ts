@@ -182,8 +182,7 @@ const OIDC: OidcConfig = {
 };
 const OIDC_JWKS_CONFIGURED = Boolean(process.env.OIDC_JWKS_URI?.trim());
 
-const AUTH_BROKER_UPSTREAM = (process.env.AUTH_BROKER_UPSTREAM ?? "").replace(/\/$/, "");
-const { prefix: AUTH_BROKER_PREFIX, paths: brokerPaths } = authBrokerMount(process.env);
+const { prefix: AUTH_BROKER_PREFIX, upstream: AUTH_BROKER_UPSTREAM, paths: brokerPaths } = authBrokerMount(process.env);
 
 export function brokerRouteFor(method: string, pathname: string): string | null {
   return (method === "GET" || method === "POST") && brokerPaths.includes(pathname)

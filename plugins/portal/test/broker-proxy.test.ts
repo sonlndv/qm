@@ -1,3 +1,4 @@
+import { authBrokerMount } from "../../chassis/src/web-pages.ts";
 import { deriveKey, seal } from "../src/session.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -44,7 +45,7 @@ process.env.PORTAL_IDENTITY_SECRET = "broker-proxy-test-identity-secret";
 process.env.CORE_SIGNING_SECRET = "broker-proxy-test-core-secret";
 process.env.CORE_ORG_ID = "acme";
 process.env.CORE_API_URL = surfaceUrl;
-process.env.AUTH_BROKER_UPSTREAM = brokerUrl;
+process.env.AUTH_BROKER_UPSTREAM = brokerUrl + "/";
 
 const { server, brokerRouteFor, clientIpOf, isPrivateNetworkUrl } = await import("../src/index.ts");
 await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -168,6 +169,10 @@ test("brokerRouteFor matches only the exact public routes", () => {
     assert.equal(brokerRouteFor("GET", path), null, path);
   }
   assert.equal(brokerRouteFor("DELETE", "/idp/authorize"), null);
+});
+
+test("a slash-only upstream disables broker routing", () => {
+  assert.deepEqual(authBrokerMount({ AUTH_BROKER_UPSTREAM: "/" }).paths, []);
 });
 
 test("clientIpOf ignores a Fly edge header when the portal is not running on Fly", () => {
