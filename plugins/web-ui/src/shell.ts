@@ -512,7 +512,7 @@ function devGate(gate: { value?: string; error?: string; pending?: boolean }) {
 
 export type AuthGate =
   | { kind: "portal" }
-  | { kind: "unreachable"; offline?: boolean }
+  | { kind: "unreachable" }
   | { kind: "dev"; value?: string; error?: string; pending?: boolean };
 
 export function renderAuthGate(gate: AuthGate): void {
@@ -525,7 +525,7 @@ export function renderAuthGate(gate: AuthGate): void {
       case "portal":
         return portalGate();
       case "unreachable":
-        return unreachableGate(gate.offline === true || navigator.onLine === false);
+        return unreachableGate(navigator.onLine === false);
       default:
         return devGate(gate);
     }
@@ -1257,7 +1257,7 @@ export async function boot(): Promise<void> {
   try {
     r = await webFetch(withBase("/me"));
   } catch {
-    renderAuthGate({ kind: "unreachable", offline: true });
+    renderAuthGate({ kind: "unreachable" });
     return;
   }
   if (r.status === 401) {
