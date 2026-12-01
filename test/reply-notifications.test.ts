@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { withWebTranscriptDeliveries } from "../src/delivery/web-transcript-delivery.ts";
-import { fitReplyNotice, watchReplyNotices } from "../src/notifications/reply-notifications.ts";
+import { fitReplyNotice, watchReplyNotices, WEB_PUSH_TTL_SECONDS } from "../src/notifications/reply-notifications.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import type { SessionStateBus, SessionStateEvent } from "../src/runs/session-state-bus.ts";
 import { encodeWirePayload } from "../src/runs/postgres-session-state-bus.ts";
@@ -80,12 +80,14 @@ test("a reply already read, or in an app's edit chat, does not notify", async ()
 });
 
 test("recovery emits missed replies once, skipping active chats and replies already read", async () => {
-  const sessions = createPostgresSessionStore(testDatabaseUrl());
+  let now = Date.now();
+  const sessions = createPostgresSessionStore(testDatabaseUrl(), { now: () => now });
   const bus = createMemoryEventBus<SessionStateEvent>("test");
   const notices: SessionStateEvent[] = [];
   bus.subscribe((event) => void notices.push(event));
   const { recover } = watchReplyNotices({ sessions, bus, notifiable: async () => ["alice@example.com"] });
-  for (const label of ["first", "second", "working", "read"]) {
+  for (const label of ["expired", "first", "second", "working", "read"]) {
+    now = Date.now() - (label === "expired" ? (WEB_PUSH_TTL_SECONDS + 1) * 1000 : 0);
     const session = await sessions.getOrCreateByThread(`web:${label}`, "dm", SCOPE, undefined, "web");
     await sessions.addParticipant(session.id, "alice@example.com");
     await sessions.appendDelivery(

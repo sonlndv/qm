@@ -514,7 +514,7 @@ export interface SessionStore {
 
   claimReplyNotifications(
     tenant: Tenant,
-    target: string | { exceptThreadRefs: readonly string[] },
+    target: string | { exceptThreadRefs: readonly string[]; limit: number },
     people: readonly string[] | "everyone",
     enqueuePush?: EnqueueReplyPush,
   ): Promise<ReplyNotificationClaim[]>;
