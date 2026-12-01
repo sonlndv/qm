@@ -46,20 +46,24 @@ test("A retired subscription offers Turn on in Settings and the banner can retry
   const banner = () => render(notificationPrompt(), document.body);
   onNotificationStateChange(banner);
   banner();
-  const retry = async () => {
+  const clickAction = async (label: string) => {
     const button = document.querySelector("button")!;
-    assert.equal(button.textContent?.trim(), "Turn on");
+    assert.equal(button.textContent?.trim(), label);
     button.click();
     await new Promise<void>((resolve) => {
       onNotificationStateChange(resolve);
     });
   };
   failRegistration = true;
-  await retry();
+  await clickAction("Turn on");
   assert.ok(document.body.textContent?.includes("Couldn't update notifications. Try again."));
   failRegistration = false;
-  await retry();
+  await clickAction("Turn on");
   assert.equal(document.querySelector(".top-banner"), null);
+  render(notificationsSettingsRow(), document.body);
+  await clickAction("Turn off");
+  assert.equal(document.querySelector(".top-banner"), null);
+  assert.equal(await action(), "Turn on");
   t.mock.method(subscription, "unsubscribe", async () => false);
   const posting = Promise.withResolvers<void>();
   const requests = t.mock.method(globalThis, "fetch", async (path: RequestInfo | URL, init?: RequestInit) => {

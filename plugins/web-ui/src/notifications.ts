@@ -82,7 +82,10 @@ function turnOnNotifications(): void {
 
 function dismissPrompt(): void {
   localStorage.setItem(PROMPT_DISMISSED_KEY, "1");
-  changed();
+}
+
+function turnOffNotifications(): void {
+  update(() => unsubscribeFromPush().then(dismissPrompt));
 }
 
 const viewing = (sessionId: string): boolean =>
@@ -113,7 +116,10 @@ export function notificationPrompt(): TemplateResult | typeof nothing {
       <button class="top-banner-action" type="button" ?disabled=${pending} @click=${turnOnNotifications}>
         Turn on
       </button>
-      <button class="top-banner-action" type="button" @click=${dismissPrompt}>Not now</button>
+      <button class="top-banner-action" type="button" @click=${() => {
+        dismissPrompt();
+        changed();
+      }}>Not now</button>
     </div>
   `;
 }
@@ -140,7 +146,7 @@ export function notificationsSettingsRow(): TemplateResult | typeof nothing {
         class="btn settings-row-action"
         type="button"
         ?disabled=${pending}
-        @click=${enabled ? () => update(unsubscribeFromPush) : turnOnNotifications}
+        @click=${enabled ? turnOffNotifications : turnOnNotifications}
       >
         ${enabled ? "Turn off" : "Turn on"}
       </button>`;
