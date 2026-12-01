@@ -25,6 +25,7 @@
     "@earendil-works/pi-web-ui": "0.75.3",
     "@lezer/highlight": "1.2.4",
     "@mariozechner/mini-lit": "^0.2.0",
+    "@novnc/novnc": "1.7.0",
     "@sentry/browser": "10.75.0",
     "@tanstack/ai-client": "0.31.1",
     "date-fns": "^4.4.0",
@@ -44,6 +45,7 @@
   "devDependencies": {
     "@types/jsdom": "^28.0.3",
     "@types/node": "^24.0.0",
+    "@types/novnc__novnc": "1.7.0",
     "@types/papaparse": "5.5.2",
     "jsdom": "^29.1.1",
     "katex": "^0.19.0",
