@@ -6,6 +6,7 @@ import {
   encryptSecret,
   type SecretKey,
 } from "../connectors/connector-client-store.ts";
+import { foldPrincipalId } from "../directory/person-refs.ts";
 import type { PgPool, TenantDb } from "../persistence/pg-pool.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { addressGuardedFetch, isPrivateNetworkIp } from "../util/network.ts";
@@ -86,7 +87,7 @@ export function createWebPush(
       const rows = await pool.forTenant(tenant).q(
         `SELECT 1 FROM web_push_subscriptions
           WHERE tenant_id = $1 AND endpoint = $2 AND person = $3 AND p256dh = $4 AND auth = $5`,
-        [tenant.id, endpoint, person, keys.p256dh, keys.auth],
+        [tenant.id, endpoint, foldPrincipalId(person), keys.p256dh, keys.auth],
       );
       return rows.length > 0;
     },
@@ -94,7 +95,7 @@ export function createWebPush(
       await pool.forTenant(tenant).q(
         `INSERT INTO web_push_subscriptions (tenant_id, endpoint, person, p256dh, auth) VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (tenant_id, endpoint) DO UPDATE SET person = EXCLUDED.person, p256dh = EXCLUDED.p256dh, auth = EXCLUDED.auth`,
-        [tenant.id, endpoint, person, keys.p256dh, keys.auth],
+        [tenant.id, endpoint, foldPrincipalId(person), keys.p256dh, keys.auth],
       );
     },
     async remove(tenant: Tenant, person: string, endpoint: string) {
@@ -102,7 +103,7 @@ export function createWebPush(
         .forTenant(tenant)
         .q("DELETE FROM web_push_subscriptions WHERE tenant_id = $1 AND person = $2 AND endpoint = $3", [
           tenant.id,
-          person,
+          foldPrincipalId(person),
           endpoint,
         ]);
     },

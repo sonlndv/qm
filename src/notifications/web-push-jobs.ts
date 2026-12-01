@@ -1,5 +1,6 @@
 import type { Job } from "pg-boss";
 import type { FeatureFlagStore } from "../feature-flags.ts";
+import { foldPrincipalId } from "../directory/person-refs.ts";
 import { poolBoss } from "../cron/job-queue.ts";
 import { queryPoolSize, type PgPool } from "../persistence/pg-pool.ts";
 import { msOf } from "../sessions/items.ts";
@@ -49,10 +50,19 @@ export function createWebPushJobs(
   const enqueue: EnqueueReplyPush = async (client, claims) => {
     const deadline = Date.now() + PUSH_TTL_SECONDS * 1000;
     const { rows } = await client.query<Omit<PushJob, "deadline">>(
-      `SELECT s.tenant_id AS "tenantId", s.id AS "subscriptionId", s.person, c."sessionId", c.seq
-         FROM jsonb_to_recordset($1) AS c("sessionId" text, seq bigint, person text)
-         JOIN web_push_subscriptions s ON s.tenant_id = qm_bound_tenant() AND s.person = c.person`,
-      [JSON.stringify(claims.map(({ sessionId, seq, principalId: person }) => ({ sessionId, seq, person })))],
+      `SELECT s.tenant_id AS "tenantId", s.id AS "subscriptionId", c.person, c."sessionId", c.seq
+         FROM jsonb_to_recordset($1) AS c("sessionId" text, seq bigint, person text, folded text)
+         JOIN web_push_subscriptions s ON s.tenant_id = qm_bound_tenant() AND s.person = c.folded`,
+      [
+        JSON.stringify(
+          claims.map(({ sessionId, seq, principalId: person }) => ({
+            sessionId,
+            seq,
+            person,
+            folded: foldPrincipalId(person),
+          })),
+        ),
+      ],
     );
     if (rows.length)
       await boss.insert(
@@ -70,12 +80,12 @@ export function createWebPushJobs(
       `SELECT sub.endpoint, sub.p256dh, sub.auth, COALESCE(p.title, s.title) AS title, COALESCE(i.text, '') AS text,
               sub.tenant_id IN (SELECT qm_serving_tenants()) AS serving
          FROM web_push_subscriptions sub
-         JOIN participants p ON p.tenant_id = sub.tenant_id AND p.principal_id = sub.person AND p.session_id = $4
+         JOIN participants p ON p.tenant_id = sub.tenant_id AND p.principal_id = $3 AND p.session_id = $4
          JOIN sessions s ON s.tenant_id = p.tenant_id AND s.id = p.session_id
          JOIN items i ON i.tenant_id = s.tenant_id AND i.session_id = s.id AND i.seq = $5
-        WHERE sub.tenant_id = $1 AND sub.id = $2 AND sub.person = $3
+        WHERE sub.tenant_id = $1 AND sub.id = $2 AND sub.person = $6
           AND p.notified_at = ${msOf("i.created_at")} AND p.notified_at > COALESCE(p.read_at, 0)`,
-      [tenant.id, subscriptionId, person, sessionId, seq],
+      [tenant.id, subscriptionId, person, sessionId, seq, foldPrincipalId(person)],
     )) as PushMessage[];
     if (!row || !(await webNotificationsOn({ featureFlags }, person))) return;
     const { deadline } = job.data;
@@ -94,7 +104,7 @@ export function createWebPushJobs(
     if (outcome.status === "gone")
       await db.q(
         "DELETE FROM web_push_subscriptions WHERE tenant_id = $1 AND id = $2 AND person = $3 AND p256dh = $4 AND auth = $5",
-        [tenant.id, subscriptionId, person, row.p256dh, row.auth],
+        [tenant.id, subscriptionId, foldPrincipalId(person), row.p256dh, row.auth],
       );
     if (outcome.status === "failed" || outcome.status === "retry") {
       if (row.serving) reportFailure("notifications: push delivery", outcome.error);
