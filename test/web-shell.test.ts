@@ -197,6 +197,9 @@ test("only app pages get the offline shell", async () => {
   const navigate = await offlineWorker(async () => "cached shell", new TypeError("offline"));
   const pages = ["/s/thread", "/%73/thread", "/personas/ada", "/settings/users"];
   const other = [
+    "/c/thread",
+    "/sessions/thread",
+    "/projects/channel/C1",
     "/healthz",
     "/readyz",
     "/me",

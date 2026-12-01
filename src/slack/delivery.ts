@@ -6,7 +6,7 @@ import type { WornPersona } from "../types.ts";
 import { emojiNameOf } from "./emoji-map.ts";
 import { blocksWithContext, escapeSlackText } from "./mrkdwn.ts";
 import { projectScopeId } from "../projects/project-store.ts";
-import { parseScopeId, type ScopeId } from "../types.ts";
+import { contextPath } from "../../plugins/chassis/src/web-pages.ts";
 import type { CachedMessage, ReadMessagesOpts } from "../surface-cache/types.ts";
 
 export interface SlackReplyArgs {
@@ -67,19 +67,14 @@ export function originContext(opts: {
   const base = trimTrailingSlashes(opts.webUiPublicUrl?.trim() ?? "");
   const linked = (name: string, path: string): string => {
     const label = escapeSlackText(name);
-    return base ? `<${base}/${path}|${label}>` : label;
+    return base ? `<${base}${path}|${label}>` : label;
   };
   const origin = [
     ...(opts.persona
-      ? [linked(opts.persona.name.trim() || "Persona", `personas/${encodeURIComponent(opts.persona.id)}`)]
+      ? [linked(opts.persona.name.trim() || "Persona", `/personas/${encodeURIComponent(opts.persona.id)}`)]
       : []),
     ...(opts.project
-      ? [
-          linked(
-            opts.project.name.trim() || "Project",
-            `contexts?scope=${encodeURIComponent(projectScopeId(opts.project.id))}`,
-          ),
-        ]
+      ? [linked(opts.project.name.trim() || "Project", contextPath(projectScopeId(opts.project.id)))]
       : []),
   ];
   const parts = origin.length ? [`Answered as ${origin.join(" in ")}`] : [];
@@ -127,13 +122,7 @@ export function slackReplyArgs(
 
 export function scopeSurfaceUrl(webUiPublicUrl: string | undefined, scopeId: string): string | undefined {
   const base = trimTrailingSlashes((webUiPublicUrl ?? "").trim());
-  if (!base || !scopeId) return undefined;
-  const person = parseScopeId(scopeId as ScopeId);
-  const local = person.kind === "personal" && person.ref.includes("@") ? person.ref.split("@")[0]! : "";
-  if (local && /^[a-z0-9._-]+$/i.test(local)) return `${base}/projects/${local.toLowerCase()}`;
-  const shared = /^(channel|group):(.+)$/.exec(scopeId);
-  if (shared?.[1] && shared[2]) return `${base}/projects/${shared[1]}/${encodeURIComponent(shared[2])}`;
-  return `${base}/contexts?scope=${encodeURIComponent(scopeId)}`;
+  return base && scopeId ? base + contextPath(scopeId) : undefined;
 }
 
 export function slackPersonaReplyArgs(
@@ -171,9 +160,9 @@ export function channelWelcomeMessage(surfaceUrl: string | undefined): string {
   return `QM here, ready to assist. Access my data and channel settings <${surfaceUrl}|here>.`;
 }
 
-export function surfaceHeaderText(facts: { modelName?: string }, projectUrl: string | undefined): string | undefined {
+export function surfaceHeaderText(facts: { modelName?: string }, contextUrl: string | undefined): string | undefined {
   const model = (facts.modelName ?? "").trim();
-  const url = (projectUrl ?? "").trim();
+  const url = (contextUrl ?? "").trim();
   const modelText = model ? `Using ${model} here.` : "";
   const link = url ? `<${url}|More settings>` : "";
   return [modelText, link].filter(Boolean).join(" ") || undefined;

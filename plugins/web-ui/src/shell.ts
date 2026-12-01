@@ -129,7 +129,7 @@ import {
 import { openSkillById, renderSkills, resetActiveSkill, routeSkillsHistory } from "./skills";
 import { watchAppAnnotations } from "./app-annotations";
 import { applyTheme, renderSettings, loadOpenNewChat, watchSystemTheme } from "./settings";
-import { contextsState, ensureContexts, renderContexts, resetContextsState, resolveProjectScope } from "./contexts";
+import { contextsState, ensureContexts, renderContexts, resetContextsState } from "./contexts";
 import { appState, can, canView, isView, type AuthMode, type Me, type View } from "./shell-state";
 import { welcomeThreadRef } from "./welcome-session";
 import { trapDialogFocus } from "./dialog-focus";
@@ -1349,8 +1349,7 @@ export async function boot(): Promise<void> {
       if (provider && status) noteConnectorResult(provider, status);
     }
     if (wanted === "contexts" || wanted === "files" || wanted === "apps") {
-      const scope =
-        params.get("scope") ?? (wantedItem ? resolveProjectScope(await ensureContexts(), wantedItem) : null);
+      const scope = params.get("scope");
       if (scope) contextsState.selected = scope;
     }
     const linkedFile = fileLinkTarget(location.href, location.origin, UI_BASE);

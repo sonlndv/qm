@@ -59,24 +59,6 @@ test("apps links resolve to the Apps view", () => {
   assert.deepEqual(parseDeepLink("", "/", "?view=apps"), { view: "apps", session: null, item: null });
 });
 
-test("project paths open the contexts view with a resolvable project identifier", () => {
-  assert.deepEqual(parseDeepLink("", "/projects/alice", ""), {
-    view: "contexts",
-    session: null,
-    item: "alice",
-  });
-  assert.deepEqual(parseDeepLink("/web-ui/", "/web-ui/projects/channel/C0123", ""), {
-    view: "contexts",
-    session: null,
-    item: "channel:C0123",
-  });
-  assert.deepEqual(parseDeepLink("", "/projects/group/G9ABC", ""), {
-    view: "contexts",
-    session: null,
-    item: "group:G9ABC",
-  });
-});
-
 test("bot paths open the personas view, and personas links are written as bot paths", () => {
   assert.equal(deepLinkPath("", "personas", null), "/bots");
   assert.equal(deepLinkPath("/web-ui", "personas", null, null, "p-ada"), "/web-ui/bots/p-ada");
@@ -127,15 +109,6 @@ test("sessionLink builds an absolute link under the serving base", () => {
   assert.equal(sessionLink("http://localhost:8096", "", "s1"), "http://localhost:8096/s/s1");
 });
 
-test("/c/<id> is accepted as an alias for /s/<id> (links shared from Slack)", () => {
-  assert.deepEqual(parseDeepLink("", "/c/abc-123", ""), { view: "chats", session: "abc-123", item: null });
-  assert.deepEqual(parseDeepLink("/web-ui", "/web-ui/c/abc-123", ""), {
-    view: "chats",
-    session: "abc-123",
-    item: null,
-  });
-});
-
 test("sent and pending email URLs use the same id route shape", () => {
   for (const base of ["", "/web-ui"]) {
     const path = deepLinkPath(base, "inbox", null, null, "96e58b52e75bf97f");
@@ -153,7 +126,6 @@ test("in-app session links resolve to the session and optional message seq", () 
   assert.deepEqual(sessionLinkTarget(`${origin}/s/abc`, origin, ""), { session: "abc", seq: null });
   assert.deepEqual(sessionLinkTarget(`${origin}/s/abc?seq=12`, origin, ""), { session: "abc", seq: 12 });
   assert.deepEqual(sessionLinkTarget("/ui/s/abc", origin, "/ui"), { session: "abc", seq: null });
-  assert.deepEqual(sessionLinkTarget(`${origin}/c/abc`, origin, ""), { session: "abc", seq: null });
   assert.deepEqual(sessionLinkTarget(`${origin}/s/abc?seq=abc`, origin, ""), { session: "abc", seq: null });
 });
 
@@ -173,14 +145,4 @@ test("in-app file links resolve to the file id", () => {
   assert.equal(fileLinkTarget(`${origin}/files`, origin, ""), null);
   assert.equal(fileLinkTarget(`${origin}/s/abc?file=doc1`, origin, ""), null);
   assert.equal(fileLinkTarget("https://elsewhere.example.com/files?file=doc1", origin, ""), null);
-});
-
-test("legacy /sessions/<id> links resolve to the session", () => {
-  const uuid = "98e9f742-698f-4bd4-aaaa-4f474019fec6";
-  assert.deepEqual(parseDeepLink("", `/sessions/${uuid}`, ""), { view: "chats", session: uuid, item: null });
-  assert.deepEqual(parseDeepLink("/web-ui", `/web-ui/sessions/${uuid}`, ""), {
-    view: "chats",
-    session: uuid,
-    item: null,
-  });
 });

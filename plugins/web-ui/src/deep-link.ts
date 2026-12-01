@@ -1,4 +1,4 @@
-import { sessionPath, WEB_VIEW_ALIASES, webPathSegments } from "../../chassis/src/web-pages.ts";
+import { contextPath, sessionPath, WEB_VIEW_ALIASES, webPathSegments } from "../../chassis/src/web-pages.ts";
 import { messageLinkSeq } from "./message-link.ts";
 
 export const UI_BASE = ((import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? "/").replace(
@@ -16,7 +16,7 @@ export function deepLinkPath(
   const b = base.replace(/\/$/, "");
   if (view === "contexts" && contextScope) {
     if (itemId) throw new Error("the contexts view is addressed by scope, not by item id");
-    return `${b}/contexts?scope=${encodeURIComponent(contextScope)}`;
+    return b + contextPath(contextScope);
   }
   if (view !== "chats") {
     const segment = view === "personas" ? "bots" : view;
@@ -34,19 +34,15 @@ export function parseDeepLink(
   const params = new URLSearchParams(search);
   const b = base.replace(/\/$/, "");
   const rel = pathname.startsWith(b) ? pathname.slice(b.length) : pathname;
-  const [root, resource, projectId] = webPathSegments(rel);
+  const [root, resource] = webPathSegments(rel);
   const pathView = root || null;
   const alias = pathView && WEB_VIEW_ALIASES.get(pathView);
   const sessionRoute = alias === "chats";
   const requestedView = params.get("view") ?? alias ?? pathView;
-  const item =
-    pathView === "projects" && (resource === "channel" || resource === "group") && projectId
-      ? `${resource}:${projectId}`
-      : resource || null;
   return {
     view: requestedView === "connectors" ? "keychain" : requestedView,
     session: (sessionRoute && resource) || params.get("session"),
-    item: sessionRoute ? null : item,
+    item: sessionRoute ? null : resource || null,
   };
 }
 

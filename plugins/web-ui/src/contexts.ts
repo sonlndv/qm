@@ -18,7 +18,6 @@ import {
 } from "lucide";
 import {
   api,
-  isSharedScopeId,
   sharedContextLabel,
   type CoreContext,
   type CoreProject,
@@ -235,17 +234,6 @@ export async function ensureContexts(force = false): Promise<CoreContext[]> {
 
 export function personalScopeId(): string | null {
   return contextsState.list.find((c) => c.kind === "personal")?.scopeId ?? null;
-}
-
-export function resolveProjectScope(contexts: readonly CoreContext[], slug: string): string | null {
-  if (isSharedScopeId(slug)) {
-    return contexts.some((context) => context.scopeId === slug) ? slug : null;
-  }
-  const me = appState.me;
-  const own = me && contexts.some((context) => context.scopeId === me.personalScope);
-  return own && me.user.includes("@") && me.user.split("@")[0]!.toLowerCase() === slug.toLowerCase()
-    ? me.personalScope
-    : null;
 }
 
 function metaForScope(scopeId: string | null, fallbackName?: string | null): { title: string; glyph: IconNode } {

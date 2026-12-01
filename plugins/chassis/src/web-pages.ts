@@ -17,9 +17,6 @@ export const WEB_VIEWS = [
 
 export const WEB_VIEW_ALIASES = new Map<string, (typeof WEB_VIEWS)[number]>([
   ["s", "chats"],
-  ["c", "chats"],
-  ["sessions", "chats"],
-  ["projects", "contexts"],
   ["bots", "personas"],
   ["connectors", "keychain"],
 ]);
@@ -28,6 +25,10 @@ const WEB_PAGE_ROOTS = [...WEB_VIEWS, ...WEB_VIEW_ALIASES.keys(), "new", "onboar
 
 export function sessionPath(sessionId: string) {
   return `/s/${encodeURIComponent(sessionId)}`;
+}
+
+export function contextPath(scopeId: string) {
+  return `/contexts?scope=${encodeURIComponent(scopeId)}`;
 }
 
 export function webPathSegments(pathname: string) {
