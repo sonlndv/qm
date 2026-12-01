@@ -3386,12 +3386,12 @@ CREATE TABLE public.users (
 
 CREATE TABLE public.web_push_subscriptions (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
     endpoint text NOT NULL,
     person text NOT NULL,
     p256dh text NOT NULL,
     auth text NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    id uuid DEFAULT gen_random_uuid() NOT NULL
+    created_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 CREATE TABLE public.web_ui_state (
@@ -5464,6 +5464,4 @@ REVOKE ALL ON FUNCTION public.qm_self_serve_tenant(issuer text, org text, brand 
 
 INSERT INTO public.tenants DEFAULT VALUES;
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0001-mark-earlier-links', 'a6a108bdf7d224393a5fa175ff5416e14e22303e3d76503d8559ac96f145425f');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0002-web-push-subscriptions', 'fdbdaff10e7b90463abb8173044adee1769c79ea32f14a28e1627aa107d4952a');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0003-web-push-outbox', '2b4a85283097dd969dfa0d36e129beb98ac10e42bd59468efcfbdff6cc0fa125');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0004-queue-web-push-with-pg-boss', 'e25256414049f013f0fd976783982415129629bf5cc2f6f25b6028a8079f8462');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0002-web-push-subscriptions', '9ed6c0a7973dd97869b52ba8ed8c281b65df2dc3897d4473a1675bb3116b403c');
