@@ -2496,6 +2496,8 @@ export const vi: Catalog = {
     "Turn off auto-sync": "Tắt tự động đồng bộ",
     "Turn off": "Tắt",
     "to your Home Screen to get notifications.": "vào Màn hình chính để nhận thông báo.",
+    "Allow notifications for this site in your browser's site settings.":
+      "Cho phép thông báo cho trang web này trong phần cài đặt trang web của trình duyệt.",
     "Allow notifications in your device settings.": "Cho phép thông báo trong phần cài đặt của thiết bị.",
     "Couldn't update notifications. Try again.": "Không thể cập nhật thông báo. Hãy thử lại.",
     "Turn on": "Bật",

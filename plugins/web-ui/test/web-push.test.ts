@@ -22,7 +22,7 @@ test("A retired subscription offers Turn on in Settings and the banner can retry
   Object.assign(globalThis, { Notification: window.Notification });
   t.after(() => Reflect.deleteProperty(globalThis, "Notification"));
   const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
-  appState.me = { user: "alice", org: "acme", permissions: ["web_push"] };
+  appState.me = { user: "alice", org: "acme", permissions: ["notifications", "web_push"] };
   const push = await vite.ssrLoadModule("/src/web-push.ts");
   const { notificationsSettingsRow, notificationPrompt, onNotificationStateChange } = await vite.ssrLoadModule("/src/notifications.ts");
   const { render } = await import("lit");
@@ -31,6 +31,14 @@ test("A retired subscription offers Turn on in Settings and the banner can retry
     render(notificationsSettingsRow(), document.body);
     return document.querySelector("button")?.textContent?.trim();
   };
+  Object.assign(Notification, { permission: "denied" });
+  render(notificationsSettingsRow(), document.body);
+  assert.ok(document.body.textContent?.includes("site settings"));
+  Object.assign(window, { qmDesktop: {} });
+  render(notificationsSettingsRow(), document.body);
+  assert.ok(document.body.textContent?.includes("device settings"));
+  Reflect.deleteProperty(window, "qmDesktop");
+  Object.assign(Notification, { permission: "granted" });
   await push.subscribeToPush();
   assert.equal(await action(), "Turn off");
   subscribed = false;

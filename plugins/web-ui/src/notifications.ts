@@ -131,7 +131,10 @@ export function notificationsSettingsRow(): TemplateResult | typeof nothing {
     const enabled = on();
     if (failed) note = failureNote;
     else if (enabled) note = "On in this app.";
-    else if (Notification.permission === "denied") note = "Allow notifications in your device settings.";
+    else if (Notification.permission === "denied")
+      note = inDesktopApp()
+        ? "Allow notifications in your device settings."
+        : "Allow notifications for this site in your browser's site settings.";
     if (canNotify() && Notification.permission !== "denied" && !(enabled && inDesktopApp())) {
       action = html`<button
         class="btn settings-row-action"
