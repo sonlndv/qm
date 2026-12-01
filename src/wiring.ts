@@ -2601,6 +2601,7 @@ export function buildApp(
     leaderLease,
     featureFlagRows,
     recover: replyNotices.recover,
+    workPush: () => webPush?.work(featureFlags),
   });
   const runResultSweeper = createSweeper(
     () => advisoryLock.tryWithLock("run-result-sweep", () => runResultRecovery.sweep()),
@@ -3029,7 +3030,6 @@ export function buildApp(
       replyNoticeSweeper.start();
       approvalDeliverySweeper.start();
       webTranscriptSweeper.start();
-      void webPush?.work(featureFlags);
       genericChatDelivery?.start();
     };
     if (backgroundStopping)

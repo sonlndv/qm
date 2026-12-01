@@ -122,29 +122,49 @@ export function createWebPushJobs(
       });
     }
   };
+  let opened: Promise<void> | undefined;
+  const initialize = async () => {
+    await boss.createQueue(QUEUE, { policy: "singleton" });
+    await boss.updateQueue(QUEUE, {
+      retryLimit: Math.ceil(Math.log2(1 + PUSH_TTL_SECONDS / RETRY_DELAY_SECONDS)),
+      retryDelay: RETRY_DELAY_SECONDS,
+      retryBackoff: true,
+      retryDelayMax: PUSH_TTL_SECONDS,
+      retentionSeconds: 2 * PUSH_TTL_SECONDS,
+    });
+    await boss.start();
+  };
+  const open = () =>
+    (opened ??= initialize().catch(async (error: unknown) => {
+      await boss.stop().catch(reportFailureAs("web push: close failed queue", undefined));
+      opened = undefined;
+      throw error;
+    }));
   let starting: Promise<string | undefined> | undefined;
   return {
     enqueue,
-    async open() {
-      await boss.createQueue(QUEUE, { policy: "singleton" });
-      await boss.updateQueue(QUEUE, {
-        retryLimit: Math.ceil(Math.log2(1 + PUSH_TTL_SECONDS / RETRY_DELAY_SECONDS)),
-        retryDelay: RETRY_DELAY_SECONDS,
-        retryBackoff: true,
-        retryDelayMax: PUSH_TTL_SECONDS,
-        retentionSeconds: 2 * PUSH_TTL_SECONDS,
-      });
-      await boss.start();
-    },
+    open,
     work(featureFlags: FeatureFlagStore) {
-      starting = boss.work(
-        QUEUE,
-        { localConcurrency: Math.ceil(queryPoolSize() / 2) },
-        async ([job]: Job<PushJob>[]) => inTenant(job!.data.tenantId, (tenant) => deliver(job!, tenant, featureFlags)),
-      ).catch(reportFailureAs("web push: start workers", undefined));
-      return starting;
+      return (starting ??= open()
+        .then(() =>
+          boss.work(QUEUE, { localConcurrency: Math.ceil(queryPoolSize() / 2) }, async ([job]: Job<PushJob>[]) =>
+            inTenant(job!.data.tenantId, (tenant) => deliver(job!, tenant, featureFlags)),
+          ),
+        )
+        .catch((error: unknown) => {
+          starting = undefined;
+          reportFailure("web push: start workers", error);
+          return undefined;
+        }));
     },
-    stopWork: () => starting?.then(() => boss.offWork(QUEUE)),
-    close: () => boss.stop(),
+    async stopWork() {
+      if (await starting) await boss.offWork(QUEUE);
+      starting = undefined;
+    },
+    async close() {
+      await boss.stop();
+      opened = undefined;
+      starting = undefined;
+    },
   };
 }

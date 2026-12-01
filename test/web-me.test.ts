@@ -274,11 +274,13 @@ test("a replacement worker delivers after a crash and retires expired subscripti
       enqueuePush: push.enqueue,
     });
     const recover = () => notices.recover(testTenant, async () => new Set());
+    await push.work(built.featureFlags);
     await recover();
     assert.deepEqual(shown, ["desktop"]);
     await installCronQueue(ownerUrl(config.databaseUrl!).toString());
     await grantAppRole(owner.q, APP_ROLE, "pgboss");
-    await push.open();
+    await push.work(built.featureFlags);
+    await push.stopWork();
     await sessions.claimReplyNotifications(testTenant, session.id, ["other"], push.enqueue);
     await built.featureFlags.setEnabled("web_notifications", personalScope("other"), false, "test");
     const claim = () => sessions.claimReplyNotifications(testTenant, session.id, [person], push.enqueue);

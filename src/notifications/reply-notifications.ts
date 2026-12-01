@@ -106,14 +106,17 @@ export function createReplyNoticeSweeper(deps: {
   leaderLease: LeaderLease;
   featureFlagRows: Pick<DurableMap<FeatureFlagRecord>, "claimTenants">;
   recover: ReturnType<typeof watchReplyNotices>["recover"];
+  workPush: () => Promise<unknown> | undefined;
 }) {
   return createSweeper(
-    () =>
-      deps.leaderLease.hold("reply-notices", () =>
+    async () => {
+      await deps.workPush();
+      await deps.leaderLease.hold("reply-notices", () =>
         claimThenBind(deps.featureFlagRows.claimTenants, (_, tenant) =>
           deps.recover(tenant, () => workingSessionThreadRefs(deps.sessions, deps.runs, new Set())),
         ),
-      ),
+      );
+    },
     60_000,
     { label: "reply-notices", immediate: true },
   );

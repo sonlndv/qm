@@ -12,7 +12,7 @@ import type { Tenant } from "../tenants/context.ts";
 import { addressGuardedFetch, isPrivateNetworkIp } from "../util/network.ts";
 import { providerRetryAfterMs } from "../util/async.ts";
 import { createWebPushJobs, type PushOutcome } from "./web-push-jobs.ts";
-import { asError, reportFailure, reportFailureAs } from "../util/errors.ts";
+import { asError, reportFailureAs } from "../util/errors.ts";
 import { replyNotice } from "./reply-notifications.ts";
 
 const VAPID_SETTING = "web_push_vapid_keys";
@@ -114,11 +114,6 @@ export async function openWebPush(pool: PgPool, config: Pick<Config, "publicWebU
   const url = URL.parse(config.publicWebUrl ?? "");
   if (url?.protocol !== "https:" || url.hostname === "localhost") return;
   const push = createWebPush(pool, deriveConnectorKey(config.connectorSecretKey!, "web-push"), url.href);
-  try {
-    await push.open();
-  } catch (error) {
-    reportFailure("web push: open queue", error);
-    await push.close().catch(reportFailureAs("web push: close failed queue", undefined));
-  }
+  await push.open().catch(reportFailureAs("web push: open queue", undefined));
   return push;
 }
