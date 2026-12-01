@@ -720,18 +720,12 @@ server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
   const label = appsDomainLabel(req.headers.host, APPS_DOMAIN, PUBLIC_URL);
   if (label !== null && isDnsLabel(label) && isWebSocketUpgrade(req))
     return relayUpgradeToAppHost(req, res, { socket, head }, CORE, clientIpOf(req));
-  const browserUpgrade =
-    req.url?.startsWith("/local-browser/") && isWebSocketUpgrade(req) ? { socket, head } : undefined;
-  void withRequestContext("portal", req, res, () => handle(req, res, browserUpgrade)).catch((error: unknown) =>
+  void withRequestContext("portal", req, res, () => handle(req, res, head)).catch((error: unknown) =>
     failUpgrade(socket, "portal-websocket", error),
   );
 });
 
-async function handle(
-  req: IncomingMessage,
-  res: ServerResponse,
-  browserUpgrade?: { socket: Duplex; head: Buffer },
-): Promise<void> {
+async function handle(req: IncomingMessage, res: ServerResponse, upgradeHead?: Buffer): Promise<void> {
   const method = req.method ?? "GET";
   const rawTarget = req.url ?? "/";
   const url = URL.parse(rawTarget, "http://portal.local");
@@ -959,6 +953,10 @@ async function handle(
     return json(res, 400, { error: "bad_request", message: "illegal path" });
   }
   const discovery = localBrowserDiscoverySession(pathname);
+  const browserUpgrade =
+    upgradeHead !== undefined && pathname.startsWith("/local-browser/") && isWebSocketUpgrade(req)
+      ? { socket: req.socket, head: upgradeHead }
+      : undefined;
   if (discovery || (pathname.startsWith("/local-browser/") && (session || staleSession || browserUpgrade))) {
     if (staleSession) return identityUnavailable(req, res);
     if (!session) return json(res, 401, { error: "sign in to open your browser" });
