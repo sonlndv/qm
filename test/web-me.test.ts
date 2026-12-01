@@ -5,7 +5,7 @@ import { randomBytes, randomUUID, createECDH } from "node:crypto";
 import { DELIVERY_MAX_AGE_MS } from "../src/delivery/delivery-store.ts";
 import { createPgPool } from "../src/persistence/pg-pool.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
-import { watchReplyNotices } from "../src/notifications/reply-notifications.ts";
+import { REPLY_RECOVERY_INTERVAL_MS, watchReplyNotices } from "../src/notifications/reply-notifications.ts";
 import { createMemoryEventBus } from "../src/util/event-bus.ts";
 import type { SessionStateEvent } from "../src/runs/session-state-bus.ts";
 import { createWebPush, openWebPush } from "../src/notifications/web-push.ts";
@@ -312,6 +312,7 @@ test("a replacement worker delivers after a crash and retires expired subscripti
     const [paused] = await pending();
     assert.ok(paused && paused.startAfter.getTime() > Date.now());
     assert.equal(paused.state, "retry");
+    assert.ok(paused.startAfter.getTime() <= Date.now() + REPLY_RECOVERY_INTERVAL_MS);
     assert.deepEqual(calls, []);
     await owner.q("UPDATE tenants SET settings = settings - 'serving' WHERE id = $1", [testTenant.id]);
     const resumedAt = Date.now();
@@ -376,6 +377,17 @@ test("a replacement worker delivers after a crash and retires expired subscripti
     await settle(async () => expired());
     assert.ok(expired());
     assert.deepEqual(await pending(), []);
+    await worker.stopWork();
+    await pauseTenant();
+    await reply();
+    await claim();
+    const clock = Date.now.bind(Date);
+    t.mock.method(Date, "now", () => clock() + DELIVERY_MAX_AGE_MS);
+    await worker.work(built.featureFlags);
+    const pausedExpiry = () =>
+      errors.mock.calls.some((c) => String(c.arguments[0]).includes(`tenant=${testTenant.id} paused=true`));
+    await settle(async () => pausedExpiry());
+    assert.ok(pausedExpiry());
     assert.equal(calls.length, 8);
   } finally {
     await Promise.all([push.close(), worker.close(), boss.stop()]);

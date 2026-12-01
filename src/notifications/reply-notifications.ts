@@ -18,6 +18,7 @@ export interface ReplyNotice {
   body: string;
 }
 
+export const REPLY_RECOVERY_INTERVAL_MS = 60_000;
 const RECOVERY_BATCH_SIZE = 100;
 const SESSION_EVENT_ENVELOPE_BYTES = 1_024;
 const REPLY_NOTICE_MAX_BYTES = MAX_NOTIFY_PAYLOAD_BYTES - SESSION_EVENT_ENVELOPE_BYTES;
@@ -117,7 +118,7 @@ export function createReplyNoticeSweeper(deps: {
         ),
       );
     },
-    60_000,
+    REPLY_RECOVERY_INTERVAL_MS,
     { label: "reply-notices", immediate: true },
   );
 }

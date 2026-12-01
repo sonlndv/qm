@@ -8,12 +8,10 @@ import { msOf } from "../sessions/items.ts";
 import type { EnqueueReplyPush } from "../sessions/session-store.ts";
 import { inTenant } from "../tenants/claim.ts";
 import type { Tenant } from "../tenants/context.ts";
-import { webNotificationsOn } from "./reply-notifications.ts";
+import { REPLY_RECOVERY_INTERVAL_MS, webNotificationsOn } from "./reply-notifications.ts";
 import { reportFailure, reportFailureAs } from "../util/errors.ts";
 
 const QUEUE = "web-reply-push";
-const PUSH_TTL_SECONDS = DELIVERY_MAX_AGE_MS / 1000;
-const RETRY_DELAY_SECONDS = 60;
 
 interface PushJob {
   tenantId: string;
@@ -110,16 +108,21 @@ export function createWebPushJobs(
         [tenant.id, subscriptionId, foldPrincipalId(person), row.p256dh, row.auth],
       );
     if (outcome.status === "failed" || outcome.status === "retry") {
-      const retryAt = outcome.status === "retry" && outcome.afterMs !== undefined ? Date.now() + outcome.afterMs : undefined;
-      if (retryAt !== undefined && retryAt >= deadline) return expired(outcome.error);
+      if (outcome.status === "failed") return reportFailure("notifications: push delivery", outcome.error);
+      const retryAt = Date.now() + (outcome.afterMs ?? REPLY_RECOVERY_INTERVAL_MS);
+      if (outcome.afterMs !== undefined && retryAt >= deadline) return expired(outcome.error);
       if (row.serving) reportFailure("notifications: push delivery", outcome.error);
-      if (outcome.status === "failed") return;
-      if (retryAt === undefined) throw outcome.error;
+      if (outcome.afterMs === undefined && retryAt <= deadline) throw outcome.error;
       await db.transaction(async (client) => {
         const connection = { db: { executeSql: client.query.bind(client) } };
         const completed = await boss.complete(QUEUE, job.id, null, connection);
         if ("affected" in completed && completed.affected === 1)
-          await boss.sendAfter(QUEUE, job.data, { ...pushOptions(job.data), ...connection }, new Date(retryAt));
+          await boss.sendAfter(
+            QUEUE,
+            job.data,
+            { ...pushOptions(job.data), ...connection },
+            new Date(Math.min(retryAt, deadline)),
+          );
       });
     }
   };
@@ -127,11 +130,10 @@ export function createWebPushJobs(
   const initialize = async () => {
     await boss.createQueue(QUEUE, { policy: "singleton" });
     await boss.updateQueue(QUEUE, {
-      retryLimit: Math.ceil(Math.log2(1 + PUSH_TTL_SECONDS / RETRY_DELAY_SECONDS)),
-      retryDelay: RETRY_DELAY_SECONDS,
-      retryBackoff: true,
-      retryDelayMax: PUSH_TTL_SECONDS,
-      retentionSeconds: 2 * PUSH_TTL_SECONDS,
+      retryLimit: Math.ceil(DELIVERY_MAX_AGE_MS / REPLY_RECOVERY_INTERVAL_MS),
+      retryDelay: REPLY_RECOVERY_INTERVAL_MS / 1000,
+      retryBackoff: false,
+      retentionSeconds: (2 * DELIVERY_MAX_AGE_MS) / 1000,
     });
     await boss.start();
   };
