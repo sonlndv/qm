@@ -1,11 +1,12 @@
 import { generateVAPIDKeys, generateRequestDetails, type PushSubscription, type VapidKeys } from "web-push";
-import { decryptSecret, encryptSecret, type SecretKey } from "../connectors/connector-client-store.ts";
+import type { Config } from "../config.ts";
+import { decryptSecret, deriveConnectorKey, encryptSecret, type SecretKey } from "../connectors/connector-client-store.ts";
 import type { PgPool, TenantDb } from "../persistence/pg-pool.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { addressGuardedFetch, isPrivateNetworkIp } from "../util/network.ts";
 import { providerRetryAfterMs } from "../util/async.ts";
 import { createWebPushJobs, type PushOutcome } from "./web-push-jobs.ts";
-import { asError, reportFailureAs } from "../util/errors.ts";
+import { asError, reportFailure, reportFailureAs } from "../util/errors.ts";
 import { replyNotice } from "./reply-notifications.ts";
 
 const VAPID_SETTING = "web_push_vapid_keys";
@@ -103,4 +104,18 @@ export function createWebPush(
         ]);
     },
   };
+}
+
+export async function openWebPush(pool: PgPool, config: Pick<Config, "publicWebUrl" | "connectorSecretKey">) {
+  const url = URL.parse(config.publicWebUrl ?? "");
+  if (url?.protocol !== "https:" || url.hostname === "localhost") return;
+  const push = createWebPush(pool, deriveConnectorKey(config.connectorSecretKey!, "web-push"), url.href);
+  try {
+    await push.open();
+    return push;
+  } catch (error) {
+    reportFailure("web push: open queue", error);
+    await push.close().catch(reportFailureAs("web push: close failed queue", undefined));
+    return undefined;
+  }
 }

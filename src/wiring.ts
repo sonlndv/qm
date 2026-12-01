@@ -51,7 +51,6 @@ import {
   createSessionSyscalls,
   type SessionSyscallsFactory,
   sessionTreeWorking,
-  workingSessionThreadRefs,
   stoppableRoot,
 } from "./sessions/session-syscalls.ts";
 import {
@@ -349,8 +348,8 @@ import { finishProcessCredentials } from "./credentials/execute-files.ts";
 import { createTurnStream } from "./runs/turn-stream.ts";
 import type { SessionStateBus } from "./runs/session-state-bus.ts";
 import { createPostgresSessionStateBus } from "./runs/postgres-session-state-bus.ts";
-import { createWebPush } from "./notifications/web-push.ts";
-import { watchReplyNotices } from "./notifications/reply-notifications.ts";
+import { openWebPush, type createWebPush } from "./notifications/web-push.ts";
+import { createReplyNoticeSweeper, watchReplyNotices } from "./notifications/reply-notifications.ts";
 import type { RunActivityStore } from "./runs/run-activity-store.ts";
 import { createPostgresRunActivityStore } from "./runs/postgres-run-activity-store.ts";
 import { createApp, type App } from "./api/app.ts";
@@ -2597,16 +2596,13 @@ export function buildApp(
     1_000,
     { label: "session-returns", immediate: true },
   );
-  const replyNoticeSweeper = createSweeper(
-    () =>
-      leaderLease.hold("reply-notices", () =>
-        claimThenBind(featureFlagRows.claimTenants, (_, tenant) =>
-          replyNotices.recover(tenant, () => workingSessionThreadRefs(sessions, runs, new Set())),
-        ),
-      ),
-    60_000,
-    { label: "reply-notices", immediate: true },
-  );
+  const replyNoticeSweeper = createReplyNoticeSweeper({
+    sessions,
+    runs,
+    leaderLease,
+    featureFlagRows,
+    recover: replyNotices.recover,
+  });
   const runResultSweeper = createSweeper(
     () => advisoryLock.tryWithLock("run-result-sweep", () => runResultRecovery.sweep()),
     60_000,
@@ -3199,20 +3195,7 @@ export function buildApp(
       return webPush;
     },
     async openWebPush() {
-      const url = URL.parse(config.publicWebUrl ?? "");
-      if (url?.protocol !== "https:" || url.hostname === "localhost") return;
-      const push = createWebPush(
-        pgArtifactMap.pool,
-        deriveConnectorKey(config.connectorSecretKey!, "web-push"),
-        url.href,
-      );
-      try {
-        await push.open();
-        webPush = push;
-      } catch (error) {
-        reportFailure("web push: open queue", error);
-        await push.close().catch(reportFailureAs("web push: close failed queue", undefined));
-      }
+      webPush = await openWebPush(pgArtifactMap.pool, config);
     },
     featureFlags,
     decisions,

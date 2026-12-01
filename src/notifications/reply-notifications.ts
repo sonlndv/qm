@@ -1,8 +1,14 @@
+import type { DurableMap } from "../persistence/durable-map.ts";
+import type { LeaderLease } from "../persistence/leader-lease.ts";
+import type { RunStore } from "../runs/run-store.ts";
+import { workingSessionThreadRefs } from "../sessions/session-syscalls.ts";
+import { claimThenBind } from "../tenants/claim.ts";
+import { createSweeper } from "../util/sweeper.ts";
 import { MAX_NOTIFY_PAYLOAD_BYTES } from "../persistence/postgres-notify-bus.ts";
 import type { SessionStateBus, SessionStateEvent } from "../runs/session-state-bus.ts";
 import type { EnqueueReplyPush, SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
-import type { FeatureFlagStore } from "../feature-flags.ts";
+import type { FeatureFlagRecord, FeatureFlagStore } from "../feature-flags.ts";
 import { scopeId } from "../types.ts";
 import { reportFailure } from "../util/errors.ts";
 
@@ -84,4 +90,23 @@ export function watchReplyNotices(deps: {
     unsubscribe,
     recover: (tenant: Tenant, working: () => Promise<ReadonlySet<string>>) => notify(tenant, working),
   };
+}
+
+export function createReplyNoticeSweeper(deps: {
+  sessions: Pick<SessionStore, "sameScopeAncestors">;
+  runs: Pick<RunStore, "activeSessionIds">;
+  leaderLease: LeaderLease;
+  featureFlagRows: Pick<DurableMap<FeatureFlagRecord>, "claimTenants">;
+  recover: ReturnType<typeof watchReplyNotices>["recover"];
+}) {
+  return createSweeper(
+    () =>
+      deps.leaderLease.hold("reply-notices", () =>
+        claimThenBind(deps.featureFlagRows.claimTenants, (_, tenant) =>
+          deps.recover(tenant, () => workingSessionThreadRefs(deps.sessions, deps.runs, new Set())),
+        ),
+      ),
+    60_000,
+    { label: "reply-notices", immediate: true },
+  );
 }
