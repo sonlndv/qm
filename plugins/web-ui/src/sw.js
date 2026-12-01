@@ -1,4 +1,4 @@
-import { classifyWebPath } from "../../chassis/src/web-pages.ts";
+import { classifyWebPath, sessionPath } from "../../chassis/src/web-pages.ts";
 
 const { release, brokerPaths } = self.qmShell;
 const cachePrefix = "qm-shell-";
@@ -63,7 +63,7 @@ self.addEventListener("push", (event) => {
 });
 
 async function openReply(sessionId) {
-  const url = new URL(sessionId ? `/s/${encodeURIComponent(sessionId)}` : "/", self.location.origin);
+  const url = new URL(sessionId ? sessionPath(sessionId) : "/", self.location.origin);
   const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
   const client = windows.find((win) => win.frameType !== "nested" && appPage(new URL(win.url)));
   if (client) {

@@ -512,6 +512,7 @@ test("initial pool creates durable ordinary sessions with distinct blank Modal d
     const session = await sessions.getForParticipant(peer.sessionId!, "alice");
     assert.equal(session?.scopeId, root.scopeId);
     assert.equal(session?.surface, "swarm");
+    assert.equal(peer.sessionUrl, `/s/${session!.id}`);
     assert.match(session!.title!, /Swarm worker/);
     const handle = await sandbox.provision(root.scopeId, { sandboxId: peer.sandboxId });
     handles.push(handle);

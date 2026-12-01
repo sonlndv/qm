@@ -25,6 +25,10 @@ export const WEB_VIEW_ALIASES = new Map<string, (typeof WEB_VIEWS)[number]>([
 ]);
 const WEB_PAGE_ROOTS = [...WEB_VIEWS, ...WEB_VIEW_ALIASES.keys(), "new", "onboard", "app-edit", "app-share"];
 
+export function sessionPath(sessionId: string) {
+  return `/s/${encodeURIComponent(sessionId)}`;
+}
+
 export function webPathSegments(pathname: string) {
   const relative = pathname.startsWith("/") ? pathname.slice(1) : pathname;
   return relative.split("/").map((segment) => {

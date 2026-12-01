@@ -1,4 +1,4 @@
-import { WEB_VIEW_ALIASES, webPathSegments } from "../../chassis/src/web-pages.ts";
+import { sessionPath, WEB_VIEW_ALIASES, webPathSegments } from "../../chassis/src/web-pages.ts";
 import { messageLinkSeq } from "./message-link.ts";
 
 export const UI_BASE = ((import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? "/").replace(
@@ -23,7 +23,7 @@ export function deepLinkPath(
     return `${b}/${encodeURIComponent(segment)}${itemId ? `/${encodeURIComponent(itemId)}` : ""}`;
   }
   if (itemId) throw new Error("the chats view is addressed by session, not by item id");
-  return sessionId ? `${b}/s/${encodeURIComponent(sessionId)}` : `${b}/`;
+  return sessionId ? b + sessionPath(sessionId) : `${b}/`;
 }
 
 export function parseDeepLink(

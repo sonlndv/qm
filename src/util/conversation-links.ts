@@ -1,3 +1,4 @@
+import { sessionPath } from "../../plugins/chassis/src/web-pages.ts";
 import { trimTrailingSlashes } from "./text.ts";
 
 function webUiUrl(publicWebUrl: string | undefined, path: string): string | undefined {
@@ -14,7 +15,7 @@ function webUiUrl(publicWebUrl: string | undefined, path: string): string | unde
 }
 
 export function conversationWebUrl(publicWebUrl: string | undefined, sessionId: string): string | undefined {
-  return webUiUrl(publicWebUrl, `/s/${encodeURIComponent(sessionId)}`);
+  return webUiUrl(publicWebUrl, sessionPath(sessionId));
 }
 
 export function fileWebUrl(publicWebUrl: string | undefined, fileId: string): string | undefined {

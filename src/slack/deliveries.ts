@@ -38,7 +38,7 @@ import { liveRunHoldsDelivery, runDeliveryId, type TurnFlow } from "../surfaces/
 import { cleanAgentReplyForSlack, stripSlackDirectives } from "./messaging.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
 import { slackErrorCode } from "./payloads.ts";
-import { trimTrailingSlashes } from "../util/text.ts";
+import { conversationWebUrl } from "../util/conversation-links.ts";
 import { SLACK_DELIVERY_CLAIM_MS } from "./delivery-jobs.ts";
 import { slackRetryAfterMs } from "./delivery.ts";
 import type { SlackStatusCard } from "./session-status.ts";
@@ -413,11 +413,8 @@ export function createSlackDeliverer(deps: {
               {
                 ...commandApproval,
                 reason: commandApproval.reason ?? "Approval required",
-                ...(deps.webUiPublicUrl && commandApproval.sessionId
-                  ? {
-                      originUrl: `${trimTrailingSlashes(deps.webUiPublicUrl.trim())}/s/${encodeURIComponent(commandApproval.sessionId)}`,
-                    }
-                  : {}),
+                originUrl:
+                  commandApproval.sessionId && conversationWebUrl(deps.webUiPublicUrl, commandApproval.sessionId),
               },
             ]);
           let text = card?.text ?? toSlackMrkdwn(stripReactionDirectives(d.text));
