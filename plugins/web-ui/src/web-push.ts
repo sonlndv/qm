@@ -3,7 +3,8 @@ import { api } from "./core-bridge";
 import { inDesktopApp } from "./desktop-computer";
 
 const subscriptionPath = "/api/push/subscription";
-let session = 0;
+let session: symbol | undefined = Symbol();
+let registering: Promise<void> | undefined;
 export let subscribed = false;
 
 export const browserPush = (): boolean =>
@@ -25,8 +26,9 @@ function removeSubscription({ endpoint }: PushSubscription) {
 
 export async function stopPushOnSignOut(): Promise<void> {
   if (!browserPush()) return;
-  session++;
+  session = undefined;
   try {
+    await Promise.allSettled([registering]);
     const subscription = await currentSubscription();
     if (!subscription) return;
     const removals = await Promise.allSettled([removeSubscription(subscription), unsubscribe(subscription)]);
@@ -39,7 +41,7 @@ export async function stopPushOnSignOut(): Promise<void> {
 }
 
 export async function syncPushSubscription(): Promise<void> {
-  const currentSession = session;
+  const currentSession = (session ??= Symbol());
   subscribed = false;
   const subscription = await currentSubscription();
   if (!subscription) return;
@@ -67,6 +69,7 @@ async function waitForActivation(worker: ServiceWorker): Promise<void> {
 
 export async function subscribeToPush(): Promise<void> {
   const currentSession = session;
+  if (!currentSession) return;
   if (Notification.permission !== "granted" && (await Notification.requestPermission()) !== "granted") return;
   if (session !== currentSession) return;
   const { publicKey } = await api<{ publicKey: string }>("/api/push/key");
@@ -77,14 +80,14 @@ export async function subscribeToPush(): Promise<void> {
     await waitForActivation(worker);
   }
   if (session !== currentSession) return;
-  const subscription = await registration.pushManager.subscribe({
-    userVisibleOnly: true,
-    applicationServerKey: publicKey,
-  });
-  if (session !== currentSession) return;
-  await api(subscriptionPath, { method: "POST", body: JSON.stringify(subscription) });
-  if (session !== currentSession) return;
-  subscribed = true;
+  registering ??= registration.pushManager
+    .subscribe({ userVisibleOnly: true, applicationServerKey: publicKey })
+    .then((subscription) => api<void>(subscriptionPath, { method: "POST", body: JSON.stringify(subscription) }))
+    .finally(() => {
+      registering = undefined;
+    });
+  await registering;
+  subscribed = session === currentSession;
 }
 
 export async function unsubscribeFromPush(): Promise<void> {

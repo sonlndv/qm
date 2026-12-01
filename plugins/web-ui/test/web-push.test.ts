@@ -61,10 +61,22 @@ test("A retired subscription offers Turn on in Settings and the banner can retry
   await retry();
   assert.equal(document.querySelector(".top-banner"), null);
   t.mock.method(subscription, "unsubscribe", async () => false);
-  const requests = t.mock.method(globalThis, "fetch");
-  await push.stopPushOnSignOut();
-  assert.equal(requests.mock.callCount(), 1);
-  const [path, init] = requests.mock.calls[0]!.arguments;
+  const posting = Promise.withResolvers<void>();
+  const requests = t.mock.method(globalThis, "fetch", async (path: RequestInfo | URL, init?: RequestInit) => {
+    if (String(path).endsWith("/subscription")) {
+      if (init?.method === "POST") {
+        posting.resolve();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      subscribed = init?.method === "POST";
+    }
+    return Response.json({});
+  });
+  const registering = push.subscribeToPush();
+  await posting.promise;
+  await Promise.all([registering, push.stopPushOnSignOut()]);
+  assert.equal(subscribed, false);
+  const [path, init] = requests.mock.calls.at(-1)!.arguments;
   assert.ok(String(path).endsWith("/api/push/subscription"));
   assert.equal(init?.method, "DELETE");
   assert.deepEqual(JSON.parse(String(init?.body)), { endpoint: subscription.endpoint });
