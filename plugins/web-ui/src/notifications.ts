@@ -102,14 +102,14 @@ const browserNote = "Get a notification when a reply arrives.";
 const failureNote = "Couldn't update notifications. Try again.";
 
 export function notificationPrompt(): TemplateResult | typeof nothing {
-  if (!canNotify() || Notification.permission !== "default" || localStorage.getItem(PROMPT_DISMISSED_KEY))
+  if (!canNotify() || Notification.permission === "denied" || on() || localStorage.getItem(PROMPT_DISMISSED_KEY))
     return nothing;
   const note = inDesktopApp()
     ? html`Get a notification when ${brandName()} replies in a conversation you aren't viewing.`
     : browserNote;
   return html`
     <div class="top-banner notify" role="status">
-      <span>${note}</span>
+      <span>${failed ? failureNote : note}</span>
       <button class="top-banner-action" type="button" ?disabled=${pending} @click=${turnOnNotifications}>
         Turn on
       </button>

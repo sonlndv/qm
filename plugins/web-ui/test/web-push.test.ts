@@ -2,9 +2,15 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { browserEnv } from "./browser-env.ts";
 
-test("Settings offers Turn on again when the server has retired the browser subscription", async (t) => {
+test("A retired subscription offers Turn on in Settings and the banner can retry a failed registration", async (t) => {
   let subscribed = true;
-  const { vite, close } = await browserEnv({ fetch: async () => Response.json({ subscribed }) });
+  let failRegistration = false;
+  const { vite, close } = await browserEnv({
+    fetch: async (input) =>
+      failRegistration && String(input).endsWith("/subscription")
+        ? Response.json({ error: "Unavailable" }, { status: 503 })
+        : Response.json({ subscribed }),
+  });
   t.after(close);
   const subscription = { endpoint: "https://push.example/device", unsubscribe: async () => true };
   const registration = {
@@ -18,7 +24,7 @@ test("Settings offers Turn on again when the server has retired the browser subs
   const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
   appState.me = { user: "alice", org: "acme", permissions: ["web_push"] };
   const push = await vite.ssrLoadModule("/src/web-push.ts");
-  const { notificationsSettingsRow } = await vite.ssrLoadModule("/src/notifications.ts");
+  const { notificationsSettingsRow, notificationPrompt, onNotificationStateChange } = await vite.ssrLoadModule("/src/notifications.ts");
   const { render } = await import("lit");
   const action = async () => {
     await push.syncPushSubscription();
@@ -29,4 +35,21 @@ test("Settings offers Turn on again when the server has retired the browser subs
   assert.equal(await action(), "Turn off");
   subscribed = false;
   assert.equal(await action(), "Turn on");
+  const banner = () => render(notificationPrompt(), document.body);
+  onNotificationStateChange(banner);
+  banner();
+  const retry = async () => {
+    const button = document.querySelector("button")!;
+    assert.equal(button.textContent?.trim(), "Turn on");
+    button.click();
+    await new Promise<void>((resolve) => {
+      onNotificationStateChange(resolve);
+    });
+  };
+  failRegistration = true;
+  await retry();
+  assert.ok(document.body.textContent?.includes("Couldn't update notifications. Try again."));
+  failRegistration = false;
+  await retry();
+  assert.equal(document.querySelector(".top-banner"), null);
 });
