@@ -1,4 +1,4 @@
-import type { JobWithMetadata } from "pg-boss";
+import type { Job } from "pg-boss";
 import type { FeatureFlagStore } from "../feature-flags.ts";
 import { poolBoss } from "../cron/job-queue.ts";
 import { queryPoolSize, type PgPool } from "../persistence/pg-pool.ts";
@@ -19,10 +19,10 @@ interface PushJob {
   person: string;
   sessionId: string;
   seq: string;
-  deadline?: number;
+  deadline: number;
 }
 
-const pushOptions = (data: PushJob) => ({
+const pushOptions = (data: Omit<PushJob, "deadline">) => ({
   singletonKey: [data.tenantId, data.subscriptionId, data.sessionId].join(":"),
 });
 
@@ -48,7 +48,7 @@ export function createWebPushJobs(
   boss.on("error", (error) => reportFailure("web push queue", error));
   const enqueue: EnqueueReplyPush = async (client, claims) => {
     const deadline = Date.now() + PUSH_TTL_SECONDS * 1000;
-    const { rows } = await client.query<PushJob>(
+    const { rows } = await client.query<Omit<PushJob, "deadline">>(
       `SELECT s.tenant_id AS "tenantId", s.id AS "subscriptionId", s.person, c."sessionId", c.seq
          FROM jsonb_to_recordset($1) AS c("sessionId" text, seq bigint, person text)
          JOIN web_push_subscriptions s ON s.tenant_id = qm_bound_tenant() AND s.person = c.person`,
@@ -63,7 +63,7 @@ export function createWebPushJobs(
         },
       );
   };
-  const deliver = async (job: JobWithMetadata<PushJob>, tenant: Tenant, featureFlags: FeatureFlagStore) => {
+  const deliver = async (job: Job<PushJob>, tenant: Tenant, featureFlags: FeatureFlagStore) => {
     const { person, sessionId, seq, subscriptionId } = job.data;
     const db = pool.forTenant(tenant);
     const [row] = (await db.q(
@@ -78,7 +78,7 @@ export function createWebPushJobs(
       [tenant.id, subscriptionId, person, sessionId, seq],
     )) as PushMessage[];
     if (!row || !(await webNotificationsOn({ featureFlags }, person))) return;
-    const { deadline = job.createdOn.getTime() + PUSH_TTL_SECONDS * 1000 } = job.data;
+    const { deadline } = job.data;
     const remainingMs = deadline - Date.now();
     if (remainingMs <= 0) {
       reportFailure(
@@ -126,8 +126,8 @@ export function createWebPushJobs(
     work(featureFlags: FeatureFlagStore) {
       starting = boss.work(
         QUEUE,
-        { localConcurrency: Math.ceil(queryPoolSize() / 2), includeMetadata: true },
-        async ([job]: JobWithMetadata<PushJob>[]) => inTenant(job!.data.tenantId, (tenant) => deliver(job!, tenant, featureFlags)),
+        { localConcurrency: Math.ceil(queryPoolSize() / 2) },
+        async ([job]: Job<PushJob>[]) => inTenant(job!.data.tenantId, (tenant) => deliver(job!, tenant, featureFlags)),
       ).catch(reportFailureAs("web push: start workers", undefined));
       return starting;
     },
