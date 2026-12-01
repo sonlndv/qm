@@ -4,7 +4,12 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
-import { authBrokerMount, classifyWebPath, WEB_PAGE_ROOTS } from "../../plugins/chassis/src/web-pages.ts";
+import {
+  authBrokerMount,
+  classifyWebPath,
+  WEB_PAGE_ROOTS,
+  webPathSegments,
+} from "../../plugins/chassis/src/web-pages.ts";
 import { analyticsHookConfig } from "../../plugins/chassis/src/analytics-config.ts";
 import { browserErrorConfig } from "../../plugins/chassis/src/browser-error-config.ts";
 import { injectBranding, type OrgBranding } from "../../plugins/chassis/src/branding.ts";
@@ -194,7 +199,7 @@ export function createWebShell(
         headers,
         template
           .replace('"__QM_RELEASE__"', () => JSON.stringify(release))
-          .replace('"__QM_CLASSIFY_PATH__"', () => classifyWebPath.toString())
+          .replace('"__QM_CLASSIFY_PATH__"', () => `(() => { ${webPathSegments}; return ${classifyWebPath} })()`)
           .replace('["__QM_PAGE_ROOTS__"]', () => JSON.stringify(WEB_PAGE_ROOTS))
           .replace('["__QM_BROKER_PATHS__"]', () => JSON.stringify(brokerPaths)),
       );

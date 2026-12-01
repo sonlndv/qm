@@ -25,16 +25,24 @@ export const WEB_VIEW_ALIASES = new Map<string, (typeof WEB_VIEWS)[number]>([
 ]);
 export const WEB_PAGE_ROOTS = [...WEB_VIEWS, ...WEB_VIEW_ALIASES.keys(), "new", "onboard", "app-edit", "app-share"];
 
+export function webPathSegments(pathname: string) {
+  const relative = pathname.startsWith("/") ? pathname.slice(1) : pathname;
+  return relative.split("/").map((segment) => {
+    try {
+      return decodeURIComponent(segment);
+    } catch {
+      return null;
+    }
+  });
+}
+
 export function classifyWebPath(pathname: string, roots: readonly string[], brokerPaths: readonly string[]) {
-  let decoded: string;
-  try {
-    decoded = decodeURIComponent(pathname);
-  } catch {
-    return 400;
-  }
+  const segments = webPathSegments(pathname);
+  if (segments.includes(null)) return 400;
+  const decoded = "/" + segments.join("/");
   if (decoded.includes("\\")) return 403;
-  if (decoded.includes("\0") || brokerPaths.includes(pathname)) return 404;
-  if (pathname === "/" || pathname === "/index.html" || roots.includes(pathname.split("/")[1]!)) return 200;
+  if (decoded.includes("\0") || brokerPaths.includes(pathname) || brokerPaths.includes(decoded)) return 404;
+  if (pathname === "/" || pathname === "/index.html" || roots.includes(segments[0]!)) return 200;
   return decoded;
 }
 

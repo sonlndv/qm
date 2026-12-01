@@ -9,6 +9,7 @@ test("chats view with an active session is addressed by /s/<id>", () => {
 test("a uuid session round-trips through /s/<uuid>", () => {
   const uuid = "fd8f1b46-4445-4912-8871-9b9f8690107f";
   assert.equal(deepLinkPath("", "chats", uuid), `/s/${uuid}`);
+  assert.deepEqual(parseDeepLink("", `/%73/${uuid}`, ""), { view: "chats", session: uuid, item: null });
   assert.deepEqual(parseDeepLink("", `/s/${uuid}`, ""), { view: "chats", session: uuid, item: null });
 });
 

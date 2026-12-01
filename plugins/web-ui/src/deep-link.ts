@@ -1,4 +1,4 @@
-import { WEB_VIEW_ALIASES } from "../../chassis/src/web-pages.ts";
+import { WEB_VIEW_ALIASES, webPathSegments } from "../../chassis/src/web-pages.ts";
 import { messageLinkSeq } from "./message-link.ts";
 
 export const UI_BASE = ((import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? "/").replace(
@@ -26,15 +26,6 @@ export function deepLinkPath(
   return sessionId ? `${b}/s/${encodeURIComponent(sessionId)}` : `${b}/`;
 }
 
-function decodeSegment(seg: string): string | null {
-  if (!seg) return null;
-  try {
-    return decodeURIComponent(seg);
-  } catch {
-    return null;
-  }
-}
-
 export function parseDeepLink(
   base: string,
   pathname: string,
@@ -43,28 +34,19 @@ export function parseDeepLink(
   const params = new URLSearchParams(search);
   const b = base.replace(/\/$/, "");
   const rel = pathname.startsWith(b) ? pathname.slice(b.length) : pathname;
-  const segments = rel.replace(/^\/+/, "").split("/");
-  const pathView = decodeSegment(segments[0] ?? "");
-  const projectKind = segments[1] === "channel" || segments[1] === "group" ? segments[1] : null;
-  let projectItem: string | null = null;
-  if (pathView === "projects") {
-    projectItem = projectKind ? decodeSegment(segments[2] ?? "") : decodeSegment(segments[1] ?? "");
-  }
+  const [root, resource, projectId] = webPathSegments(rel);
+  const pathView = root || null;
   const alias = pathView && WEB_VIEW_ALIASES.get(pathView);
   const sessionRoute = alias === "chats";
-  const sessionSeg = sessionRoute ? decodeSegment(segments[1] ?? "") : null;
   const requestedView = params.get("view") ?? alias ?? pathView;
-  let view = requestedView;
-  if (view === "connectors") view = "keychain";
-  const itemFor = (): string | null => {
-    if (sessionRoute) return null;
-    if (pathView === "projects" && projectKind && projectItem) return `${projectKind}:${projectItem}`;
-    return projectItem ?? decodeSegment(segments[1] ?? "");
-  };
+  const item =
+    pathView === "projects" && (resource === "channel" || resource === "group") && projectId
+      ? `${resource}:${projectId}`
+      : resource || null;
   return {
-    view,
-    session: sessionSeg ?? params.get("session"),
-    item: itemFor(),
+    view: requestedView === "connectors" ? "keychain" : requestedView,
+    session: (sessionRoute && resource) || params.get("session"),
+    item: sessionRoute ? null : item,
   };
 }
 

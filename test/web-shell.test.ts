@@ -174,7 +174,7 @@ async function offlineWorker(match: () => Promise<string>, networkError: Error) 
 
 test("only app pages get the offline shell", async () => {
   const navigate = await offlineWorker(async () => "cached shell", new TypeError("offline"));
-  const pages = ["/s/thread", "/personas/ada", "/settings/users"];
+  const pages = ["/s/thread", "/%73/thread", "/personas/ada", "/settings/users"];
   const other = [
     "/healthz",
     "/readyz",
@@ -182,6 +182,8 @@ test("only app pages get the offline shell", async () => {
     "/auth/login",
     "/share/internal/token",
     "/settings/idp/verify",
+    "/%73ettings/idp/verify",
+    "/s%2Fthread",
     "/settings/%ZZ",
     "/settings/%00",
     "/settings/%5c",
