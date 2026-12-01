@@ -15,6 +15,7 @@ export interface RelayTarget {
   tls: boolean;
   hostname: string;
   port?: number | string;
+  socketPath?: string;
   path: string;
   headers: Record<string, string | string[]>;
   timeoutMs?: number;
@@ -74,6 +75,7 @@ export function relayWebSocket(res: ServerResponse, target: UpgradeTarget, to: R
   const up = (to.tls ? httpsRequest : httpRequest)({
     hostname: to.hostname,
     port: to.port,
+    socketPath: to.socketPath,
     path: to.path,
     method: "GET",
     headers: { ...to.headers, connection: "Upgrade", upgrade: "websocket" },

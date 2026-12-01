@@ -28,6 +28,7 @@ export async function startFrontDoor(
   await portal.startServer({
     port: config.publicPort,
     core: {
+      localBrowser: config.localBrowser,
       serves: (method, pathname) => apiAlias(method, pathname) !== null,
       handle: (req, res) => void core.emit("request", req, res),
       shell: (req, res) => {

@@ -5,6 +5,7 @@ import type { TeamStore } from "../teams/teams.ts";
 import type { CronScriptTrial } from "../cron/script.ts";
 import type { ExternalSlackPolicies } from "../resolution/external-slack.ts";
 import type { Mailer } from "../../plugins/chassis/src/resend.ts";
+import type { LocalBrowserConfig } from "../../plugins/chassis/src/local-browser.ts";
 import type { AppInvitation } from "../deploy/email-access.ts";
 import type { SeededApp } from "../deploy/seeded-apps.ts";
 import type { AdmittedWork } from "../util/admitted-work.ts";
@@ -792,6 +793,7 @@ export interface AppDeps {
   identity: IdentityService;
   users: UserStore;
   publicWebUrl?: string;
+  localBrowser?: LocalBrowserConfig;
   inviteMailer: Mailer | undefined;
   sessions: SessionStore;
   orchestrator: Orchestrator;

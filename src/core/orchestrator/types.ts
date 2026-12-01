@@ -2,6 +2,7 @@ import type { PersonaService } from "../../personas/persona-service.ts";
 import type { UiStateStore } from "../../surfaces/ui-state.ts";
 import type { AdmittedWork } from "../../util/admitted-work.ts";
 import type { TraceCarrier } from "../../../plugins/chassis/src/error-reporting.ts";
+import type { LocalBrowserConfig } from "../../../plugins/chassis/src/local-browser.ts";
 import type { GoalCreateInput } from "../../agent/goal.ts";
 import type { RunStop, TurnPark } from "../../runs/run-store.ts";
 import type { ExternalSlackPolicies } from "../../resolution/external-slack.ts";
@@ -141,6 +142,7 @@ export interface OrchestratorDeps {
   capabilityTokenCompression?: boolean;
   apiBaseUrl?: string;
   publicWebUrl?: string;
+  localBrowser?: LocalBrowserConfig;
   webhookPublicUrl?: string;
   deploy: DeployService;
   acl: AclStore;

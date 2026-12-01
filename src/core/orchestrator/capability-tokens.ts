@@ -13,7 +13,7 @@ import {
 import type { AdminRole } from "../../admin/admin-grant-store.ts";
 import type { MemoryPolicy } from "../../memory/policy.ts";
 import type { resolveTurnContext } from "../../resolution/turn-context.ts";
-import type { EgressPolicy, ScopeId, Session } from "../../types.ts";
+import { personalScope, type EgressPolicy, type ScopeId, type Session } from "../../types.ts";
 import { ambientTenant } from "../../tenants/context.ts";
 import { swallow } from "../../util/errors.ts";
 import { trimTrailingSlashes } from "../../util/text.ts";
@@ -213,6 +213,23 @@ async function mintControlPlaneTokens(
           aud: BROWSER_MODEL_AUD,
           browserModel,
           browserAccount: sessionAuth?.account ?? "company",
+          ...(deps.localBrowser &&
+          input.origin.kind === "human" &&
+          personAuthorityTurn &&
+          internalAudience &&
+          !input.botActor &&
+          scopeAttestation.actAsActor &&
+          conversation.kind === "dm" &&
+          scopeAttestation.scopeId === personalScope(actor.id) &&
+          (!scopeAttestation.audienceScopeId || scopeAttestation.audienceScopeId === scopeAttestation.scopeId)
+            ? {
+                egress: {
+                  allowedHosts: resolution.egress.allowedHosts,
+                  deniedHosts: resolution.egress.deniedHosts ?? [],
+                  denyPrivateNetworks: true,
+                },
+              }
+            : {}),
           sessionId: session.id,
           origin,
           exp: Date.now() + CAPABILITY_TTL_MS,

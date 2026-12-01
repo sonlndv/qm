@@ -69,6 +69,7 @@ interface ChatState {
 
 export interface ChatSurface {
   state: ChatState;
+  openScreen(opener: HTMLElement): void;
   hasLiveRun(): boolean;
   signalLiveRun(
     kind: "abort" | "steer",

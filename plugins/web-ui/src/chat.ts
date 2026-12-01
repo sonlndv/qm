@@ -190,6 +190,7 @@ import { appState, renderSidebarTop, switchView, syncUrlFromState } from "./shel
 import { hasWelcomeScreen } from "./shell-state";
 import { contextsState, scopeTitle } from "./contexts";
 import { openProjectPage, scopeToolCount, sessionTopbarTpl, setScopedSession } from "./session-scope";
+import { computerScreenButton, type ComputerScreen } from "./computer-screen";
 import { setPaneHeaderExtra } from "./pane-header-extras";
 import {
   addPendingSession,
@@ -313,6 +314,21 @@ export function createChatSurface(
     ctx.composer.state.error = message;
   });
   const sideChats = createSideChatController(ctx);
+  let screenSession: string | null = null;
+  let screenOpener: HTMLElement | null = null;
+
+  function openScreen(opener: HTMLElement): void {
+    screenSession = chatState.sessionId;
+    screenOpener = opener;
+    drawActiveChat();
+  }
+
+  function closeScreen(): void {
+    screenSession = null;
+    drawActiveChat();
+    screenOpener?.focus();
+    screenOpener = null;
+  }
   let pendingFork: { index: number } | null = null;
   const transcriptViewport = createTranscriptViewport({ pinPrompt: pinLatestPrompt });
   const stopPrefsWatch = onChatPrefsChange(() => transcriptViewport.refresh());
@@ -523,6 +539,8 @@ export function createChatSurface(
   function teardownActiveChat(): void {
     cleanupEphemeral();
     chatState.ephemeral = false;
+    screenSession = null;
+    screenOpener = null;
     sideChats.dispose();
     transcriptViewport.dispose();
     transcriptRefreshGeneration++;
@@ -826,9 +844,14 @@ export function createChatSurface(
   function currentTurnOptions(): TurnOptions {
     const selected = ctx.composer.currentModelOption();
     if (!selected) throw new Error("No model is available");
+    const screen =
+      screenSession && screenSession === chatState.sessionId
+        ? chatState.host?.querySelector<ComputerScreen>("qm-computer-screen")?.briefing()
+        : null;
     const target = {
       scopeId: chatState.scopeId,
       channelName: chatState.contextName,
+      ...(screen ? { surfaceBriefing: screen } : {}),
       ...(chatState.ephemeral ? { ephemeral: true } : {}),
       ...(chatState.declineApprovalsOnSend ? { declinePendingApprovals: true } : {}),
     };
@@ -1892,6 +1915,16 @@ export function createChatSurface(
             </div>
           </div>
           ${sideChats.view()}
+          ${
+            screenSession && screenSession === chatState.sessionId && !glanceTier
+              ? html`<qm-computer-screen
+                  .sessionId=${screenSession}
+                  .onClose=${closeScreen}
+                  role="complementary"
+                  aria-label="Screen"
+                ></qm-computer-screen>`
+              : nothing
+          }
         </div>
       `;
     }
@@ -1933,6 +1966,7 @@ export function createChatSurface(
       sessionId: chatState.sessionId ?? session?.id,
       crumb,
       title,
+      screen: computerScreenButton(currentSession, appState.me, openScreen),
       parent: parentId
         ? { title: parent?.title?.trim() || "Parent session", onClick: () => void openSessionById(parentId) }
         : null,
@@ -3938,6 +3972,7 @@ export function createChatSurface(
 
   return {
     state: chatState,
+    openScreen,
     hasLiveRun: () => hasLiveRun(runSlot),
     signalLiveRun: (kind, text, queuedRunId) =>
       signalLiveRun(

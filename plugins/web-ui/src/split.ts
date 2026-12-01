@@ -83,6 +83,7 @@ import {
 import { conversationBackground, rowIndicators, type RowIndicators } from "./session-list";
 import { onPaneHeaderExtrasChange, paneHeaderExtra, paneHeaderExtraKey } from "./pane-header-extras";
 import { scopeToolCount, setScopedSession, type SessionTool } from "./session-scope";
+import { computerScreenButton } from "./computer-screen";
 import {
   fetchTranscript,
   fetchUiState,
@@ -1551,7 +1552,7 @@ class GroupActions implements IHeaderActionsRenderer {
         : nothing;
     this.element.classList.toggle("menu-open", this.menuOpen || tabMenuTpl !== nothing);
     render(
-      html`${
+      html`${panel && sessionId ? computerScreenButton(paneSession(panel), appState.me, (opener) => paneContents.get(panel.id)?.conversation?.openScreen(opener)) : nothing}${
         single
           ? html`<span class="split-single-tools">
               ${PANE_TOOLS.map((t) => {

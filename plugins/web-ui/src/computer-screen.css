@@ -1,0 +1,218 @@
+.computer-screen-trigger {
+  flex: none;
+  border: 1px solid var(--border);
+  color: var(--foreground);
+}
+qm-computer-screen {
+  display: flex;
+  flex: 0 0 clamp(310px, 31%, 490px);
+  min-width: 0;
+  flex-direction: column;
+  overflow: auto;
+  border-inline-start: 1px solid var(--border);
+  background: var(--sidebar);
+  color: var(--foreground);
+  z-index: 3;
+}
+qm-computer-screen[expanded] {
+  position: absolute;
+  inset: 0;
+}
+.computer-heading,
+.computer-caption,
+.computer-source-heading,
+.computer-choice > span {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.computer-heading {
+  flex: none;
+  min-height: 48px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--font-14);
+  font-weight: 600;
+}
+.computer-heading > span,
+.computer-caption > span,
+.computer-control,
+.computer-status {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.computer-content {
+  padding: 20px 16px;
+}
+.computer-caption {
+  margin-bottom: 12px;
+}
+.computer-caption h2,
+.computer-source-heading h3 {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--font-14);
+  font-weight: 600;
+}
+.computer-caption > span,
+.computer-status,
+.computer-note,
+.computer-choice small {
+  color: var(--muted-foreground);
+  font-size: var(--font-12);
+}
+.computer-frame {
+  display: grid;
+  place-items: center;
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4/3;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--background);
+}
+.computer-frame img,
+.computer-display {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  object-fit: contain;
+  grid-area: 1/1;
+}
+.computer-frame:has(img),
+.computer-frame:has(.computer-display:not([hidden])) {
+  background: #101419;
+}
+.computer-display[hidden] {
+  display: none;
+}
+.computer-expand {
+  position: absolute;
+  right: 7px;
+  top: 7px;
+  display: grid;
+  place-items: center;
+  padding: 6px;
+  color: white;
+  background: rgb(12 16 20 / 0.8);
+  border: 1px solid rgb(255 255 255 / 0.25);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.computer-placeholder {
+  grid-area: 1/1;
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding: 18px;
+  color: var(--muted-foreground);
+  text-align: center;
+  font-size: var(--font-13);
+}
+.computer-status {
+  margin: 9px 0 14px;
+}
+.computer-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted-foreground);
+}
+.computer-status-dot.live {
+  background: var(--success);
+}
+.computer-control {
+  width: 100%;
+  justify-content: center;
+  min-height: 38px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--cta);
+  color: var(--cta-foreground);
+  font: inherit;
+  font-weight: 550;
+  cursor: pointer;
+}
+.computer-control:hover:not(:disabled) {
+  background: var(--cta-hover);
+}
+.computer-control:disabled {
+  color: var(--muted-foreground);
+  background: var(--secondary);
+  cursor: default;
+}
+.computer-source-heading {
+  margin-top: 24px;
+  border-top: 1px solid var(--border);
+  padding-top: 16px;
+}
+.computer-note {
+  margin: 4px 0 12px;
+}
+.computer-choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.computer-choice {
+  display: grid;
+  align-content: start;
+  justify-items: stretch;
+  gap: 2px;
+  min-width: 0;
+  min-height: 90px;
+  padding: 12px;
+  text-align: start;
+  font: inherit;
+  background: var(--background);
+  color: var(--foreground);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  cursor: pointer;
+}
+.computer-choice > span {
+  color: var(--muted-foreground);
+  margin-bottom: 5px;
+}
+.computer-choice strong {
+  font-size: var(--font-13);
+  font-weight: 600;
+}
+.computer-choice[aria-pressed="true"] {
+  border-color: var(--cta);
+  background: color-mix(in srgb, var(--cta) 9%, var(--background));
+}
+.computer-choice[aria-pressed="true"] > span {
+  color: var(--foreground);
+}
+.computer-choice:hover:not([aria-pressed="true"]) {
+  background: var(--secondary);
+}
+.computer-picker {
+  display: grid;
+  gap: 4px;
+  margin-top: 12px;
+}
+qm-computer-screen[expanded] .computer-content {
+  width: min(100%, 1050px);
+  margin-inline: auto;
+}
+qm-computer-screen[expanded] .computer-frame {
+  height: min(64vh, 720px);
+  aspect-ratio: auto;
+}
+@media (max-width: 780px) {
+  qm-computer-screen {
+    position: absolute;
+    inset: 0;
+  }
+}
+@media (max-width: 420px) {
+  .computer-content {
+    padding: 14px 12px;
+  }
+}

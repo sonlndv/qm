@@ -1,5 +1,6 @@
 import { bootTenant, inBootTenant } from "../../tenants/boot.ts";
 import { browserModelRoutes } from "./browser-model.ts";
+import { localBrowserAccess, localBrowserRoute } from "./local-browser.ts";
 import { sandboxModelRoutes } from "./sandbox-model.ts";
 import { deploymentLiveSmokeRoutes } from "./deployment-live-smoke.ts";
 import { composioRoutes } from "./composio.ts";
@@ -123,6 +124,8 @@ function closedToNotebookOnly(routes: ReadonlyArray<Route<ApiCtx>>): Route<ApiCt
 
 export const apiRoutes: ReadonlyArray<Route<ApiCtx>> = [
   ...browserModelRoutes,
+  localBrowserRoute,
+  localBrowserAccess,
   ...browserUploadRoutes,
   ...sandboxModelRoutes,
   ...swarmRoutes,

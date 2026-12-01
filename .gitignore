@@ -76,3 +76,4 @@ docs/master.html
 !plugins/web-ui/public/brand-mark.svg
 !plugins/web-ui/src/assets/brand-mark.svg
 !test/live-slack/fixtures/taylor-selfie.png
+/.local-browser-qa/
