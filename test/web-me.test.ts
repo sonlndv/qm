@@ -1,4 +1,5 @@
 import "./support/auto-fake-sprites.ts";
+import { spawnSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { randomBytes, randomUUID, createECDH } from "node:crypto";
 import { createPgPool } from "../src/persistence/pg-pool.ts";
@@ -178,7 +179,7 @@ test("/me names another person in the directory as the teammate, skipping the as
   await built.directory.replace([]);
 });
 
-test("a restarted core sends pending replies only to the signed-in person and retires expired subscriptions", async (t) => {
+test("a replacement worker delivers after a crash and retires expired subscriptions", async (t) => {
   const pool = createPgPool(config.databaseUrl!);
   const key = deriveConnectorKey(config.connectorSecretKey!, "web-push");
   const calls: string[] = [];
@@ -282,13 +283,14 @@ test("a restarted core sends pending replies only to the signed-in person and re
     const queue = "web-reply-push";
     await boss.start();
     const pending = () => boss.findJobs<{ deadline: number }>(queue, { queued: true });
-    await settle(async () => (await pending()).some((job) => job.startAfter.getTime() > Date.now()));
-    const otherJob = async () => (await boss.findJobs(queue, { data: { person: "other" } }))[0];
-    await settle(async () => (await otherJob())?.state === "completed");
-    assert.equal((await otherJob())?.state, "completed");
+    await settle(async () => {
+      const jobs = await boss.findJobs(queue);
+      return jobs.every((job) => job.state === "completed" || job.state === "retry") && jobs.some((job) => job.state === "retry");
+    });
+    assert.equal((await boss.findJobs(queue, { data: { person: "other" } }))[0]?.state, "completed");
     const [paused] = await pending();
     assert.ok(paused && paused.startAfter.getTime() > Date.now());
-    assert.equal(paused.retryLimit, 0);
+    assert.equal(paused.state, "retry");
     assert.deepEqual(calls, []);
     await owner.q("UPDATE tenants SET settings = settings - 'serving' WHERE id = $1", [testTenant.id]);
     const resumedAt = Date.now();
@@ -298,6 +300,27 @@ test("a restarted core sends pending replies only to the signed-in person and re
     assert.ok(replacement);
     assert.ok(replacement.startAfter.getTime() >= resumedAt + 120_000);
     assert.equal(replacement.data.deadline, paused.data.deadline);
+    await worker.stopWork();
+    await boss.update(queue, undefined, { id: replacement.id, startAfter: new Date() });
+    const crashWorker = `
+      import { PgBoss } from "pg-boss";
+      const boss = new PgBoss({ connectionString: process.env.DATABASE_URL, migrate: false, schedule: false });
+      await boss.start();
+      const [job] = await boss.fetch("web-reply-push");
+      if (!job) throw new Error("Expected a pending push");
+      process.kill(process.pid, "SIGKILL");
+    `;
+    const crash = spawnSync(process.execPath, ["--input-type=module", "-e", crashWorker], {
+      env: { ...process.env, DATABASE_URL: config.databaseUrl },
+      encoding: "utf8",
+    });
+    assert.equal(crash.signal, "SIGKILL", crash.stderr);
+    await owner.q("UPDATE pgboss.job SET started_on = now() - expire_seconds * interval '1 second' WHERE id = $1", [
+      replacement.id,
+    ]);
+    await owner.q("UPDATE pgboss.queue SET monitor_on = NULL WHERE name = $1", [queue]);
+    await boss.supervise(queue);
+    await worker.work(built.featureFlags);
     await settle(async () => {
       for (const job of await pending()) await boss.update(queue, undefined, { id: job.id, startAfter: new Date() });
       return calls.length === 4;

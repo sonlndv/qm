@@ -7,11 +7,11 @@ import type { EnqueueReplyPush } from "../sessions/session-store.ts";
 import { inTenant } from "../tenants/claim.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { webNotificationsOn } from "./reply-notifications.ts";
-import { jitteredBackoffMs } from "../util/async.ts";
 import { reportFailure, reportFailureAs } from "../util/errors.ts";
 
 const QUEUE = "web-reply-push";
 const PUSH_TTL_SECONDS = 28 * 24 * 60 * 60;
+const RETRY_DELAY_SECONDS = 60;
 
 interface PushJob {
   tenantId: string;
@@ -20,7 +20,6 @@ interface PushJob {
   sessionId: string;
   seq: string;
   deadline?: number;
-  attempt?: number;
 }
 
 const pushOptions = (data: PushJob) => ({
@@ -79,7 +78,7 @@ export function createWebPushJobs(
       [tenant.id, subscriptionId, person, sessionId, seq],
     )) as PushMessage[];
     if (!row || !(await webNotificationsOn({ featureFlags }, person))) return;
-    const { deadline = job.createdOn.getTime() + PUSH_TTL_SECONDS * 1000, attempt = 1 } = job.data;
+    const { deadline = job.createdOn.getTime() + PUSH_TTL_SECONDS * 1000 } = job.data;
     const remainingMs = deadline - Date.now();
     if (remainingMs <= 0) {
       reportFailure(
@@ -100,15 +99,13 @@ export function createWebPushJobs(
     if (outcome.status === "failed" || outcome.status === "retry") {
       if (row.serving) reportFailure("notifications: push delivery", outcome.error);
       if (outcome.status === "failed") return;
-      const delay =
-        outcome.afterMs ?? jitteredBackoffMs(attempt, { baseDelayMs: 60_000, maxDelayMs: PUSH_TTL_SECONDS * 1000 });
-      const startAfter = new Date(Math.min(Date.now() + delay, deadline));
-      const data = { ...job.data, deadline, attempt: attempt + 1 };
+      if (outcome.afterMs === undefined) throw outcome.error;
+      const startAfter = new Date(Math.min(Date.now() + outcome.afterMs, deadline));
       await db.transaction(async (client) => {
         const connection = { db: { executeSql: client.query.bind(client) } };
         const completed = await boss.complete(QUEUE, job.id, null, connection);
         if ("affected" in completed && completed.affected === 1)
-          await boss.sendAfter(QUEUE, data, { ...pushOptions(data), ...connection }, startAfter);
+          await boss.sendAfter(QUEUE, job.data, { ...pushOptions(job.data), ...connection }, startAfter);
       });
     }
   };
@@ -117,7 +114,13 @@ export function createWebPushJobs(
     enqueue,
     async open() {
       await boss.createQueue(QUEUE, { policy: "singleton" });
-      await boss.updateQueue(QUEUE, { retryLimit: 0, retentionSeconds: PUSH_TTL_SECONDS });
+      await boss.updateQueue(QUEUE, {
+        retryLimit: Math.ceil(Math.log2(1 + PUSH_TTL_SECONDS / RETRY_DELAY_SECONDS)),
+        retryDelay: RETRY_DELAY_SECONDS,
+        retryBackoff: true,
+        retryDelayMax: PUSH_TTL_SECONDS,
+        retentionSeconds: 2 * PUSH_TTL_SECONDS,
+      });
       await boss.start();
     },
     work(featureFlags: FeatureFlagStore) {
