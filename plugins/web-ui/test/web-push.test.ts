@@ -6,13 +6,17 @@ test("A retired subscription offers Turn on in Settings and the banner can retry
   let subscribed = true;
   let failRegistration = false;
   const { vite, close } = await browserEnv({
-    fetch: async (input) =>
+    fetch: async (input, init) =>
       failRegistration && String(input).endsWith("/subscription")
         ? Response.json({ error: "Unavailable" }, { status: 503 })
-        : Response.json({ subscribed }),
+        : Response.json({ subscribed: subscribed && JSON.parse(String(init?.body ?? "{}")).keys?.auth === "auth" }),
   });
   t.after(close);
-  const subscription = { endpoint: "https://push.example/device", unsubscribe: async () => true };
+  const subscription = {
+    endpoint: "https://push.example/device",
+    keys: { auth: "auth", p256dh: "key" },
+    unsubscribe: async () => true,
+  };
   const registration = {
     active: true,
     pushManager: { getSubscription: async () => subscription, subscribe: async () => subscription },

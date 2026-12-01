@@ -21,17 +21,18 @@ async function subscription(ctx: ApiCtx): Promise<void> {
   const store = deps.webPush;
   if (!store) return sendJson(res, 503, { error: "not_available" });
   const tenant = tenantOf(ctx);
-  if (ctx.pathname === statusPath || method === "DELETE") {
+  if (method === "DELETE") {
     const parsed = endpointSchema.safeParse(ctx.body);
     if (!parsed.success) return sendJson(res, 400, { error: "invalid_endpoint" });
-    if (ctx.pathname === statusPath)
-      return sendJson(res, 200, { subscribed: await store.registered(tenant, actor.p, parsed.data.endpoint) });
     await store.remove(tenant, actor.p, parsed.data.endpoint);
   } else {
-    if (!(await webNotificationsOn(deps, actor.p))) return sendJson(res, 403, { error: "forbidden" });
+    if (ctx.pathname !== statusPath && !(await webNotificationsOn(deps, actor.p)))
+      return sendJson(res, 403, { error: "forbidden" });
     if (method === "GET") return sendJson(res, 200, { publicKey: await store.publicKey(tenant) });
     const parsed = subscriptionSchema.safeParse(ctx.body);
     if (!parsed.success) return sendJson(res, 400, { error: "invalid_subscription" });
+    if (ctx.pathname === statusPath)
+      return sendJson(res, 200, { subscribed: await store.registered(tenant, actor.p, parsed.data) });
     await store.save(tenant, actor.p, parsed.data);
   }
   return sendJson(res, 200, { ok: true });

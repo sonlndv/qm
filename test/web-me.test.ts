@@ -230,12 +230,12 @@ test("a restarted core sends pending replies only to the signed-in person and re
       p256dh: createECDH("prime256v1").generateKeys().toString("base64url"),
       auth: randomBytes(16).toString("base64url"),
     };
-    const status = async (cookie = headers.cookie) =>
+    const status = async (cookie = headers.cookie, subscriptionKeys = keys) =>
       (
         await fetch(at + "/api/push/subscription/status", {
           method: "POST",
           headers: { ...headers, cookie },
-          body: JSON.stringify({ endpoint }),
+          body: JSON.stringify({ endpoint, keys: subscriptionKeys }),
         })
       ).json();
     const register = await fetch(at + "/api/push/subscription", {
@@ -246,6 +246,9 @@ test("a restarted core sends pending replies only to the signed-in person and re
     assert.equal(register.status, 200, await register.text());
     assert.deepEqual(await status(), { subscribed: true });
     assert.deepEqual(await status(browserSessionCookie("other")), { subscribed: false });
+    for (const rotated of [{ ...keys, auth: randomBytes(16).toString("base64url") }, { ...keys, p256dh: fromOtherCore }]) {
+      assert.deepEqual(await status(headers.cookie, rotated), { subscribed: false });
+    }
     const sessions = createPostgresSessionStore(config.databaseUrl!, { now: () => Date.now() - 365 * 86_400_000 });
     const session = await sessions.getOrCreateByThread("web:push:inbox", "dm", personalScope(person), undefined, "web");
     await sessions.addParticipant(session.id, person, "t".repeat(4000));
@@ -312,7 +315,8 @@ test("a restarted core sends pending replies only to the signed-in person and re
     await claim();
     await settle(
       async () =>
-        !(await push.registered(testTenant, person, endpoint)) && !(await push.registered(testTenant, person, missing)),
+        !(await push.registered(testTenant, person, { endpoint, keys })) &&
+        !(await push.registered(testTenant, person, { endpoint: missing, keys })),
     );
     assert.deepEqual(await status(), { subscribed: false });
     assert.equal(peak, 2);

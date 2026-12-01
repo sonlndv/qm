@@ -47,7 +47,7 @@ export async function syncPushSubscription(): Promise<void> {
   if (!subscription) return;
   const status = await api<{ subscribed: boolean }>(subscriptionPath + "/status", {
     method: "POST",
-    body: JSON.stringify({ endpoint: subscription.endpoint }),
+    body: JSON.stringify(subscription),
   });
   if (session !== currentSession) return;
   if (status.subscribed) subscribed = true;
