@@ -1,4 +1,3 @@
-import { authBrokerMount, classifyWebPath } from "../../plugins/chassis/src/web-pages.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Readable } from "node:stream";
 import { existsSync } from "node:fs";
@@ -6,6 +5,8 @@ import { tmpdir } from "node:os";
 import { extname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { analyticsHookConfig } from "../../plugins/chassis/src/analytics-config.ts";
+import { authBrokerMount } from "../../plugins/chassis/src/auth-broker-config.ts";
+import { classifyWebPath } from "../../plugins/chassis/src/web-pages.ts";
 import { browserErrorConfig } from "../../plugins/chassis/src/browser-error-config.ts";
 import { injectBranding, type OrgBranding } from "../../plugins/chassis/src/branding.ts";
 import { escapeHtml, gzipAccepted, json, relayStream, sendBuffered } from "../../plugins/chassis/src/http.ts";

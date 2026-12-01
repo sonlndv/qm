@@ -1,4 +1,4 @@
-import { authBrokerMount } from "../../chassis/src/web-pages.ts";
+import { authBrokerMount } from "../../chassis/src/auth-broker-config.ts";
 import {
   DESKTOP_LAUNCH_SCRIPT,
   DESKTOP_LAUNCH_SCRIPT_HASH,

@@ -1,4 +1,4 @@
-import { authBrokerMount } from "../../chassis/src/web-pages.ts";
+import { authBrokerMount } from "../../chassis/src/auth-broker-config.ts";
 import { deriveKey, seal } from "../src/session.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
