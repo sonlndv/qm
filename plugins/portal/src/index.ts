@@ -28,6 +28,12 @@ import {
 import { createHash } from "node:crypto";
 import { createServer, METHODS, type IncomingMessage, type ServerResponse } from "node:http";
 import { failUpgrade, isWebSocketUpgrade, responseOnSocket } from "../../chassis/src/websocket-relay.ts";
+import { localBrowserViewer } from "./local-browser.ts";
+import {
+  localBrowserFromEnv,
+  type LocalBrowserConfig,
+  type LocalBrowserOwner,
+} from "../../chassis/src/local-browser.ts";
 import type { Duplex } from "node:stream";
 import { ADMIN_LOGIN_SCRIPT, ADMIN_LOGIN_SCRIPT_HASH, openAdminLogin } from "./admin-login.ts";
 import { LRUCache } from "lru-cache";
@@ -125,9 +131,7 @@ const SESSION_RENEW_AFTER_S = Math.floor(SESSION_TTL_S / 2);
 const APPS_DOMAIN = process.env.PORTAL_APPS_DOMAIN || process.env.DEPLOY_APPS_DOMAIN || undefined;
 const COOKIE_DOMAIN = process.env.PORTAL_COOKIE_DOMAIN || undefined;
 const STALE_COOKIE_DOMAIN =
-  !COOKIE_DOMAIN && APPS_DOMAIN
-    ? derivedCookieDomain(hostOfUrl(process.env.PUBLIC_WEB_URL), APPS_DOMAIN)
-    : undefined;
+  !COOKIE_DOMAIN && APPS_DOMAIN ? derivedCookieDomain(hostOfUrl(process.env.PUBLIC_WEB_URL), APPS_DOMAIN) : undefined;
 const IS_PROD = process.env.NODE_ENV === "production";
 const SECURE_COOKIES = PUBLIC_URL.startsWith("https://");
 const ORIGIN = originOf(PUBLIC_URL);
@@ -351,12 +355,22 @@ const canonicalPrincipal = createCanonicalResolver(async (sub, tenant) => {
     console.warn(`[portal] canonical principal lookup returned HTTP ${r.status}`);
     return null;
   }
-  const body = (await r.json()) as { canonicalId?: unknown; displayName?: unknown; storedName?: unknown };
+  const body = (await r.json()) as {
+    canonicalId?: unknown;
+    displayName?: unknown;
+    storedName?: unknown;
+    browserOwner?: LocalBrowserOwner;
+  };
   const id = typeof body.canonicalId === "string" && body.canonicalId ? body.canonicalId : sub;
   const label = typeof body.displayName === "string" ? body.displayName.trim().slice(0, 200) : "";
   const name = label || (id !== sub && id.includes("@") ? id : "");
   const stored = typeof body.storedName === "string" && body.storedName.trim() !== "";
-  return { id, ...(name ? { name } : {}), ...(stored ? { stored: true as const } : {}) };
+  return {
+    id,
+    ...(body.browserOwner ? { browserOwner: body.browserOwner } : {}),
+    ...(name ? { name } : {}),
+    ...(stored ? { stored: true as const } : {}),
+  };
 });
 
 const signedInNames = createSignedInNames({
@@ -674,12 +688,14 @@ function renewSessionCookie(req: IncomingMessage, res: ServerResponse): SessionC
 }
 
 export interface CoreHandoff {
+  localBrowser?: LocalBrowserConfig;
   serves(method: string, pathname: string): boolean;
   handle(req: IncomingMessage, res: ServerResponse): void;
   shell(req: IncomingMessage, res: ServerResponse): Promise<void>;
 }
 
 let core: CoreHandoff | undefined;
+let localBrowser: LocalBrowserConfig | undefined;
 
 const server = createServer((req, res) => {
   const startedAt = performance.now();
@@ -710,12 +726,18 @@ server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
   const label = appsDomainLabel(req.headers.host, APPS_DOMAIN, PUBLIC_URL);
   if (label !== null && isDnsLabel(label) && isWebSocketUpgrade(req))
     return relayUpgradeToAppHost(req, res, { socket, head }, CORE, clientIpOf(req));
-  void withRequestContext("portal", req, res, () => handle(req, res)).catch((error: unknown) =>
+  const browserUpgrade =
+    req.url?.startsWith("/local-browser/") && isWebSocketUpgrade(req) ? { socket, head } : undefined;
+  void withRequestContext("portal", req, res, () => handle(req, res, browserUpgrade)).catch((error: unknown) =>
     failUpgrade(socket, "portal-websocket", error),
   );
 });
 
-async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+async function handle(
+  req: IncomingMessage,
+  res: ServerResponse,
+  browserUpgrade?: { socket: Duplex; head: Buffer },
+): Promise<void> {
   const method = req.method ?? "GET";
   const rawTarget = req.url ?? "/";
   const url = URL.parse(rawTarget, "http://portal.local");
@@ -863,6 +885,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   let session = cookieSession ?? currentSession(req);
   if (session && !cookieSession) setSession(res, sessionCookieSet(seal(session, sessionKey), session.sub));
   let staleSession: SessionClaims | null = null;
+  let viewerOwner: LocalBrowserOwner | undefined;
   if (session && (!pathname.startsWith("/auth/") || pathname.startsWith("/auth/impersonate"))) {
     const canonical = await canonicalPrincipal(session.sub, session.t);
     if (canonical instanceof IdentityRejected) {
@@ -873,6 +896,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       session = null;
     } else if (!canonical) return identityUnavailable(req, res);
     else {
+      viewerOwner = canonical.browserOwner;
       if (session.name && !canonical.stored && !canonical.stale)
         signedInNames.backfill(session.sub, session.name, session.t);
       const known = {
@@ -941,6 +965,10 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   const rawPath = rawTarget.split("?")[0] ?? "";
   if (/%2f|%5c|%2e%2e|\\|\x00/i.test(rawPath) || rawPath.includes("//") || pathname.includes("/..")) {
     return json(res, 400, { error: "bad_request", message: "illegal path" });
+  }
+  if (pathname.startsWith("/local-browser/")) {
+    if (staleSession) return identityUnavailable(req, res);
+    return localBrowserViewer(localBrowser, req, res, url, ORIGIN, session ? viewerOwner : undefined, browserUpgrade);
   }
 
   const passthrough = matchPublicPassthrough(method, pathname);
@@ -1694,6 +1722,7 @@ function validEmailDomain(value: string): boolean {
 export async function startServer(options: { port: number; host?: string; core?: CoreHandoff }): Promise<void> {
   bootChecks();
   core = options.core;
+  localBrowser = core ? core.localBrowser : localBrowserFromEnv(process.env);
   server.keepAliveTimeout = KEEP_ALIVE_TIMEOUT_MS;
   logUnansweredCloses(server, "portal");
   if (process.env.AUTH_EMBEDDED === "1") {

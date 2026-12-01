@@ -1,3 +1,5 @@
+import type { LocalBrowserOwner } from "../../chassis/src/local-browser.ts";
+
 import { LRUCache } from "lru-cache";
 import { errMessage } from "../../chassis/src/errors.ts";
 
@@ -8,6 +10,7 @@ export class IdentityRejected extends Error {}
 
 export interface CanonicalPerson {
   id: string;
+  browserOwner?: LocalBrowserOwner;
   name?: string;
   stored?: true;
 }
@@ -42,8 +45,9 @@ export function createCanonicalResolver(
     const key = `${tenant ?? ""}|${sub}`;
     const found = known.get(key);
     const hit = found && Date.now() - found.at < STALE_MS ? found : undefined;
-    const answer = ({ id, name, stored }: CanonicalPerson, stale: boolean) => ({
+    const answer = ({ id, browserOwner, name, stored }: CanonicalPerson, stale: boolean) => ({
       id,
+      ...(browserOwner ? { browserOwner } : {}),
       ...(name ? { name } : {}),
       ...(stored ? { stored } : {}),
       stale,

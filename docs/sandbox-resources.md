@@ -72,6 +72,37 @@ authorize commands. Transcript entries identify the called tool. Removed sandbox
 and process actions and `background start` are not aliases. No database migration or
 backfill is needed; existing jobs remain controllable by process ID. Interrupted old tool calls may return an unsupported-action error and require agent recovery with the new tools.
 
+## Local Browser Use handoff (Linux)
+
+For a private human DM, an operator can pair one disposable browser with the person's stable user UUID (the UUID in their `personal:` scope), tenant UUID and QM session ID. Use that UUID, not a sign-in alias or display name. The person opens a portal link and controls the same Chromium tab the browse runner uses. This is not a cloud browser, a published app or the selected computer's root desktop. A second person cannot use the link; sharing an app or conversation does not grant browser control.
+
+Run the worker under an unprivileged Linux account with working unprivileged user namespaces. It needs `bwrap`, `Xvnc` (TigerVNC), `socat`, Chromium with its sandbox **enabled**, Node, and the browse Python environment (`browser-use==0.12.9`, `playwright==1.64.0`, `aiohttp`, `websockify`). Install its Node dependency with `npm ci --prefix scripts/local-browser`. Install the [noVNC v1.6.0 source distribution](https://github.com/novnc/noVNC/releases/tag/v1.6.0) on the portal host. `QM_NOVNC_DIR` points to its trusted, read-only tree containing `vnc.html` (default `/usr/share/novnc`). The portal's content policy permits that release's bootstrap script, not arbitrary inline JavaScript.
+
+Set `QM_LOCAL_BROWSER_DIR` on core and portal to the same private socket directory, mode `0700`. It must be accessible to the same service UID on one Linux host. Containerized core and portal require an explicit read-only bind mount of that directory. Do **not** mount it into the everyday agent computer, expose it on the network, or make it world-readable. A root core process does not make it safe to run the browser worker as root.
+
+```bash
+install -d -m 700 "$QM_LOCAL_BROWSER_DIR"
+/opt/browser-engine/venv/bin/python scripts/local-browser/worker.py \
+  --directory "$QM_LOCAL_BROWSER_DIR" --tenant "$TENANT_UUID" \
+  --owner "$PERSON_USER_UUID" --session "$QM_SESSION_ID" \
+  --egress-proxy "$EGRESS_PROXY_URL" \
+  --model-url "$CORE_URL/v1/browser-model/chat/completions"
+```
+
+`EGRESS_PROXY_URL` must be the operator's enforcing QM egress proxy, **not a general forward proxy**. The worker receives a short-lived, policy-bound egress credential from core. Chromium has no host network; its sole outbound path is this proxy. Private network destinations are denied even on a more permissive computer. The only model endpoint is the operator's fixed core broker. Do not pick either URL from chat, a task or page content. No browser-provider API key is used.
+
+To give the browser a specific file, add `--file /path/to/practice.png` at startup. Only that file is staged read-only at `/uploads/practice.png`; no workspace or home directory is mounted. The operator can interrupt the worker to end the session. Otherwise it ends when the opening grant expires. There is no saved browser profile, schema migration or automatic forwarding to another host. Hard-killed workers may leave stale sockets; remove only that worker's directory after confirming the process has exited.
+
+For the synthetic handoff test, use a disposable Postgres database server (the test harness creates databases), the current QM local sandbox image, a Python venv with the dependencies above, and the installed noVNC distribution:
+
+```bash
+DATABASE_URL="$TEST_PG_URL" LOCAL_SANDBOX_IMAGE="$TEST_IMAGE" \
+  QM_BROWSER_QA_PYTHON="$VENV/bin/python" QM_NOVNC_DIR="$NOVNC" \
+  node scripts/run-pg-tests.mjs --jobs 1 test/local-browser-live.test.ts
+```
+
+The test runs a private QM turn, the actual Browser Use SDK, and a second Chromium acting as the signed-in viewer. Only a synthetic model and fixture site are used. It checks typing, a PNG upload, human input, the original page nonce after SDK resume, an unrelated account, cross-origin WebSockets, concurrent drivers, and approved versus blocked destinations.
+
 ## Upgrade and rollback
 
 Resources and explicit defaults are always enabled. At startup, a one-time, locked import adopts old routing entries, known session scopes, and provider records. It preserves existing defaults (including an explicit null), resource IDs, and original backing identities. It makes no provider calls or disk copies. Inferred resources start unverified; the completion marker is written last, so an interrupted import can be retried. Before writing adoption state, the import refuses any newly selected default whose provider is not configured, naming the affected scope and provider. Installations with the existing `explicit-defaults` marker have already completed this import.
