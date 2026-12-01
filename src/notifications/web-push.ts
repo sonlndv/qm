@@ -53,7 +53,7 @@ export function createWebPush(
         signal,
       });
     } catch (error) {
-      return { status: "failed", retryable: true, error: asError(error) };
+      return { status: "retry", error: asError(error) };
     }
     if (!response.ok && response.status !== 404 && response.status !== 410) {
       const url = new URL(endpoint);
@@ -64,8 +64,9 @@ export function createWebPush(
       }
       const error = new Error(`${failure} ${detail.trim()}`.trimEnd());
       const retryable = response.status >= 500 || [408, 425, 429].includes(response.status);
-      const ms = retryable ? providerRetryAfterMs(response.headers) : undefined;
-      return ms === undefined ? { status: "failed", retryable, error } : { status: "retry-after", ms, error };
+      return retryable
+        ? { status: "retry", afterMs: providerRetryAfterMs(response.headers), error }
+        : { status: "failed", error };
     }
     await response.body?.cancel().catch(reportFailureAs("notifications: release push response", undefined));
     return { status: response.ok ? "delivered" : "gone" };

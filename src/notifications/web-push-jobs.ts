@@ -5,10 +5,10 @@ import { msOf } from "../sessions/items.ts";
 import type { EnqueueReplyPush } from "../sessions/session-store.ts";
 import { inTenant } from "../tenants/claim.ts";
 import type { Tenant } from "../tenants/context.ts";
+import { WEB_PUSH_TTL_SECONDS } from "./reply-notifications.ts";
 import { reportFailure } from "../util/errors.ts";
 
 const QUEUE = "web-reply-push";
-const WEB_PUSH_TTL_SECONDS = 28 * 24 * 60 * 60;
 
 interface PushJob {
   tenantId: string;
@@ -29,8 +29,8 @@ export interface PushMessage extends Record<string, unknown> {
 
 export type PushOutcome =
   | { status: "delivered" | "gone" }
-  | { status: "retry-after"; ms: number; error: Error }
-  | { status: "failed"; retryable: boolean; error: Error };
+  | { status: "retry"; afterMs?: number; error: Error }
+  | { status: "failed"; error: Error };
 
 export function createWebPushJobs(
   pool: PgPool,
@@ -38,7 +38,6 @@ export function createWebPushJobs(
 ) {
   const boss = poolBoss(() => pool, { migrate: false, schedule: false });
   boss.on("error", (error) => reportFailure("web push queue", error));
-  const singletonKey = (job: PushJob) => [job.tenantId, job.subscriptionId, job.sessionId].join(":");
   const enqueue: EnqueueReplyPush = async (client, claims) => {
     const { rows } = await client.query<PushJob>(
       `SELECT s.tenant_id AS "tenantId", s.id AS "subscriptionId", s.person, c."sessionId", c.seq
@@ -49,7 +48,11 @@ export function createWebPushJobs(
     if (rows.length)
       await boss.insert(
         QUEUE,
-        rows.map((data) => ({ data, singletonKey: singletonKey(data) })),
+        rows.map((data) => ({
+          data,
+          singletonKey: [data.tenantId, data.subscriptionId, data.sessionId].join(":"),
+          retryLimit: WEB_PUSH_TTL_SECONDS,
+        })),
         {
           db: { executeSql: (sql, params) => client.query(sql, params) },
         },
@@ -80,23 +83,15 @@ export function createWebPushJobs(
         "DELETE FROM web_push_subscriptions WHERE tenant_id = $1 AND id = $2 AND person = $3 AND p256dh = $4 AND auth = $5",
         [tenant.id, subscriptionId, person, row.p256dh, row.auth],
       );
-    if (outcome.status === "failed" || outcome.status === "retry-after") {
+    if (outcome.status === "failed" || outcome.status === "retry") {
       reportFailure("notifications: push delivery", outcome.error);
-      if (outcome.status === "failed") {
-        if (outcome.retryable) throw outcome.error;
-      } else {
-        const startAfter = Date.now() + outcome.ms;
-        if (startAfter < expiresAt)
-          await db.transaction(async (client) => {
-            const db = { executeSql: (sql: string, params?: unknown[]) => client.query(sql, params) };
-            await boss.complete(QUEUE, job.id, undefined, { db });
-            await boss.send(QUEUE, job.data, {
-              startAfter: new Date(startAfter),
-              singletonKey: singletonKey(job.data),
-              db,
-            });
-          });
-      }
+      if (outcome.status === "failed" || Date.now() + (outcome.afterMs ?? 0) >= expiresAt) return;
+      await db.q(
+        `UPDATE pgboss.job SET retry_limit = retry_count + $5, retry_backoff = $3, retry_delay = $4
+          WHERE name = $1 AND id = $2 AND state = 'active'`,
+        [QUEUE, job.id, outcome.afterMs === undefined, Math.max(1, Math.ceil((outcome.afterMs ?? 0) / 1000)), ttl],
+      );
+      throw outcome.error;
     }
   };
   return {

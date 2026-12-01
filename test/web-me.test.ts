@@ -190,9 +190,10 @@ test("a restarted core sends pending replies only to the signed-in person and re
     assert.ok(Number(new Headers(request?.headers).get("ttl")) > 0);
     assert.ok(request?.body instanceof Uint8Array && request.body.byteLength <= 4096);
     calls.push(String(url));
-    if (calls.length === 1) return new Response(null, { status: 503, headers: { "retry-after": "0" } });
-    if (calls.length === 2) return new Response(null, { status: 201 });
-    if (calls.length === 3) return new Response(`  BadJwtToken ${url}  `, { status: 403 });
+    if (calls.length === 1) return new Response(null, { status: 503, headers: { "retry-after": "120" } });
+    if (calls.length < 4) return new Response(null, { status: 503 });
+    if (calls.length === 4) return new Response(null, { status: 201 });
+    if (calls.length === 5) return new Response(`  BadJwtToken ${url}  `, { status: 403 });
     peak = Math.max(peak, ++active);
     await delay(100);
     active--;
@@ -265,8 +266,19 @@ test("a restarted core sends pending replies only to the signed-in person and re
     await claim();
     await worker.open();
     await worker.work();
-    await settle(async () => calls.length === 2);
-    assert.deepEqual(calls, [endpoint, endpoint]);
+    const retries = () =>
+      owner.q(
+        "SELECT id, start_after >= started_on + interval '120 seconds' AS delayed FROM pgboss.job WHERE name = 'web-reply-push' AND state = 'retry'",
+      );
+    await settle(async () => (await retries()).length === 1);
+    const [retry] = await retries();
+    assert.ok(retry && retry.delayed);
+    await settle(async () => {
+      await owner.q("UPDATE pgboss.job SET start_after = now() WHERE id = $1 AND state = 'retry'", [retry.id]);
+      return calls.length === 4;
+    });
+    assert.deepEqual(calls, Array(4).fill(endpoint));
+    assert.equal((await owner.q("SELECT retry_count FROM pgboss.job WHERE id = $1", [retry.id]))[0]?.retry_count, 3);
     await reply();
     await claim();
     await settle(async () => errors.mock.calls.some((c) => String(c.arguments[0]).includes("BadJwtToken")));
@@ -283,7 +295,7 @@ test("a restarted core sends pending replies only to the signed-in person and re
     );
     assert.deepEqual(await status(), { subscribed: false });
     assert.equal(peak, 2);
-    assert.deepEqual(calls.sort(), [endpoint, endpoint, endpoint, endpoint, missing]);
+    assert.deepEqual(calls.sort(), [...Array(6).fill(endpoint), missing]);
   } finally {
     await Promise.all([push.close(), worker.close()]);
     await Promise.all([pool.close(), owner.close()]);
