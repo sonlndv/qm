@@ -264,13 +264,19 @@ test("a restarted core sends pending replies only to the signed-in person and re
     assert.deepEqual(await claim(), []);
     await reply();
     await claim();
+    await owner.q("INSERT INTO tenants DEFAULT VALUES");
+    await owner.q(`UPDATE tenants SET settings = settings || '{"serving":false}' WHERE id = $1`, [testTenant.id]);
     await worker.open();
     await worker.work();
     const retries = () =>
       owner.q(
-        "SELECT id, start_after >= started_on + interval '120 seconds' AS delayed FROM pgboss.job WHERE name = 'web-reply-push' AND state = 'retry'",
+        "SELECT id, retry_count, start_after >= started_on + interval '120 seconds' AS delayed FROM pgboss.job WHERE name = 'web-reply-push' AND state = 'retry'",
       );
     await settle(async () => (await retries()).length === 1);
+    assert.equal((await retries()).length, 1);
+    assert.deepEqual(calls, []);
+    await owner.q("UPDATE tenants SET settings = settings - 'serving' WHERE id = $1", [testTenant.id]);
+    await settle(async () => (await retries()).some((row) => row.delayed));
     const [retry] = await retries();
     assert.ok(retry && retry.delayed);
     await settle(async () => {
@@ -278,7 +284,10 @@ test("a restarted core sends pending replies only to the signed-in person and re
       return calls.length === 4;
     });
     assert.deepEqual(calls, Array(4).fill(endpoint));
-    assert.equal((await owner.q("SELECT retry_count FROM pgboss.job WHERE id = $1", [retry.id]))[0]?.retry_count, 3);
+    assert.equal(
+      (await owner.q("SELECT retry_count FROM pgboss.job WHERE id = $1", [retry.id]))[0]?.retry_count,
+      Number(retry.retry_count) + 3,
+    );
     await reply();
     await claim();
     await settle(async () => errors.mock.calls.some((c) => String(c.arguments[0]).includes("BadJwtToken")));

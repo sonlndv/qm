@@ -25,6 +25,7 @@ export interface PushMessage extends Record<string, unknown> {
   title: string | null;
   text: string;
   expiresAt: string;
+  serving: boolean;
 }
 
 export type PushOutcome =
@@ -63,28 +64,29 @@ export function createWebPushJobs(
     const db = pool.forTenant(tenant);
     const [row] = (await db.q(
       `SELECT sub.endpoint, sub.p256dh, sub.auth, COALESCE(p.title, s.title) AS title, COALESCE(i.text, '') AS text,
-              ${msOf("i.created_at")} + $6::bigint AS "expiresAt"
+              ${msOf("i.created_at")} + $6::bigint AS "expiresAt", sub.tenant_id IN (SELECT qm_serving_tenants()) AS serving
          FROM web_push_subscriptions sub
          JOIN participants p ON p.tenant_id = sub.tenant_id AND p.principal_id = sub.person AND p.session_id = $4
          JOIN sessions s ON s.tenant_id = p.tenant_id AND s.id = p.session_id
          JOIN items i ON i.tenant_id = s.tenant_id AND i.session_id = s.id AND i.seq = $5
         WHERE sub.tenant_id = $1 AND sub.id = $2 AND sub.person = $3
-          AND p.notified_at = ${msOf("i.created_at")} AND p.notified_at > COALESCE(p.read_at, 0)
-          AND sub.tenant_id IN (SELECT qm_serving_tenants())`,
+          AND p.notified_at = ${msOf("i.created_at")} AND p.notified_at > COALESCE(p.read_at, 0)`,
       [tenant.id, subscriptionId, person, sessionId, seq, WEB_PUSH_TTL_SECONDS * 1000],
     )) as PushMessage[];
     if (!row) return;
     const expiresAt = Number(row.expiresAt);
     const ttl = Math.floor((expiresAt - Date.now()) / 1000);
     if (ttl <= 0) return;
-    const outcome = await send(tenant, sessionId, row, ttl, job.signal);
+    const outcome: PushOutcome = row.serving
+      ? await send(tenant, sessionId, row, ttl, job.signal)
+      : { status: "retry", error: new Error(`Tenant ${tenant.id} is not serving`) };
     if (outcome.status === "gone")
       await db.q(
         "DELETE FROM web_push_subscriptions WHERE tenant_id = $1 AND id = $2 AND person = $3 AND p256dh = $4 AND auth = $5",
         [tenant.id, subscriptionId, person, row.p256dh, row.auth],
       );
     if (outcome.status === "failed" || outcome.status === "retry") {
-      reportFailure("notifications: push delivery", outcome.error);
+      if (row.serving) reportFailure("notifications: push delivery", outcome.error);
       if (outcome.status === "failed" || Date.now() + (outcome.afterMs ?? 0) >= expiresAt) return;
       await db.q(
         `UPDATE pgboss.job SET retry_limit = retry_count + $5, retry_backoff = $3, retry_delay = $4
