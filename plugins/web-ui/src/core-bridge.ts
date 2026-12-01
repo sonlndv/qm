@@ -629,6 +629,7 @@ export interface TurnOptions {
   channelName?: string | null;
   ephemeral?: boolean;
   declinePendingApprovals?: boolean;
+  surfaceBriefing?: { name: string; state: string; instructions: string };
 }
 
 export async function deleteEphemeralSession(threadRef: string, keepalive = false): Promise<void> {
@@ -1352,6 +1353,7 @@ function turnRequestBody(
     ...(turnOptions.channelName ? { channelName: turnOptions.channelName } : {}),
     ...(turnOptions.ephemeral ? { ephemeral: true } : {}),
     ...(turnOptions.declinePendingApprovals ? { declinePendingApprovals: true } : {}),
+    ...(turnOptions.surfaceBriefing ? { surfaceBriefing: turnOptions.surfaceBriefing } : {}),
     ...(attachments.length ? { attachments } : {}),
     ...(idempotencyKey ? { idempotencyKey } : {}),
   };
