@@ -57,6 +57,7 @@ import { clearSkillsCache, resyncModelSelection } from "./composer";
 import { allConversations, ensureDeliveryStream, mainConversation, onExitCanvas } from "./conversations";
 import { reloadIntoServedRelease } from "./stale-release";
 import { notificationPrompt, onNotificationStateChange, startNotifications } from "./notifications";
+import { stopPushOnSignOut } from "./web-push";
 import { clearAllDrafts, newChatDraftKey, saveDraft, storedDraft } from "./drafts";
 import { deepLinkPath, fileLinkTarget, isPlainLeftClick, parseDeepLink, sessionLinkTarget, UI_BASE } from "./deep-link";
 import {
@@ -128,7 +129,7 @@ import {
 import { openSkillById, renderSkills, resetActiveSkill, routeSkillsHistory } from "./skills";
 import { watchAppAnnotations } from "./app-annotations";
 import { applyTheme, renderSettings, loadOpenNewChat, watchSystemTheme } from "./settings";
-import { contextsState, ensureContexts, renderContexts, resetContextsState, resolveProjectScope } from "./contexts";
+import { contextsState, ensureContexts, renderContexts, resetContextsState } from "./contexts";
 import { appState, can, canView, isView, type AuthMode, type Me, type View } from "./shell-state";
 import { welcomeThreadRef } from "./welcome-session";
 import { trapDialogFocus } from "./dialog-focus";
@@ -306,6 +307,7 @@ const ICON = {
 };
 
 export async function signOut(): Promise<void> {
+  await stopPushOnSignOut();
   stopAnalytics();
   stopBrowserErrors();
   const portal = authMode === "portal";
@@ -362,11 +364,9 @@ export async function exitImpersonation(): Promise<void> {
 
 function impersonationBanner(by: string) {
   return html`
-    <div class="impersonation-banner" role="status">
-      <span class="impersonation-banner-text"
-        >Viewing the assistant as <b>${appState.me?.user ?? ""}</b>. You are <b>${by}</b></span
-      >
-      <button class="impersonation-banner-exit" type="button" @click=${exitImpersonation}>Exit impersonation</button>
+    <div class="top-banner" role="status">
+      <span>Viewing the assistant as <b>${appState.me?.user ?? ""}</b>. You are <b>${by}</b></span>
+      <button class="top-banner-action" type="button" @click=${exitImpersonation}>Exit impersonation</button>
     </div>
   `;
 }
@@ -447,12 +447,15 @@ function retryBoot(): void {
   void bootSafely();
 }
 
-function unreachableGate() {
+function unreachableGate(offline: boolean) {
+  if (offline) window.addEventListener("online", retryBoot, { once: true });
   return gateShell(html`
-    <h1>We couldn't reach the assistant</h1>
-    <p class="signin-body">The service didn't respond. This is usually temporary.</p>
+    <h1>${offline ? "Your device is offline" : "We couldn't reach the assistant"}</h1>
+    <p class="signin-body">
+      ${offline ? html`${brandName()} will try again when you reconnect.` : "The service didn't respond. This is usually temporary."}
+    </p>
     <button class="btn primary" type="button" @click=${retryBoot}>Try again</button>
-    <div class="hint">If this keeps happening, the core service may be down.</div>
+    ${offline ? nothing : html`<div class="hint">If this keeps happening, the core service may be down.</div>`}
   `);
 }
 
@@ -506,7 +509,9 @@ function devGate(gate: { value?: string; error?: string; pending?: boolean }) {
 }
 
 export type AuthGate =
-  { kind: "portal" } | { kind: "unreachable" } | { kind: "dev"; value?: string; error?: string; pending?: boolean };
+  | { kind: "portal" }
+  | { kind: "unreachable" }
+  | { kind: "dev"; value?: string; error?: string; pending?: boolean };
 
 export function renderAuthGate(gate: AuthGate): void {
   stopAnalytics();
@@ -518,7 +523,7 @@ export function renderAuthGate(gate: AuthGate): void {
       case "portal":
         return portalGate();
       case "unreachable":
-        return unreachableGate();
+        return unreachableGate(navigator.onLine === false);
       default:
         return devGate(gate);
     }
@@ -1201,6 +1206,11 @@ document.addEventListener("click", (e) => {
 
 export async function boot(): Promise<void> {
   if (new URLSearchParams(location.search).get("themeOnly") === "1") return;
+  window.removeEventListener("online", retryBoot);
+  if (navigator.onLine === false) {
+    renderAuthGate({ kind: "unreachable" });
+    return;
+  }
   captureConnectionReturn(location.href);
   captureSlackReturn(location.href);
   const params = new URLSearchParams(location.search);
@@ -1288,7 +1298,7 @@ export async function boot(): Promise<void> {
   shellMounted = true;
   ensureDeliveryStream();
   startNotifications(
-    (sessionId) => void openSessionAtMessage(sessionId, null, undefined, "push"),
+    (sessionId) => openSessionAtMessage(sessionId, null, undefined, "push"),
     (sessionId) => openConversationIds().includes(sessionId),
   );
   warmDeferredChunks();
@@ -1339,8 +1349,7 @@ export async function boot(): Promise<void> {
       if (provider && status) noteConnectorResult(provider, status);
     }
     if (wanted === "contexts" || wanted === "files" || wanted === "apps") {
-      const scope =
-        params.get("scope") ?? (wantedItem ? resolveProjectScope(await ensureContexts(), wantedItem) : null);
+      const scope = params.get("scope");
       if (scope) contextsState.selected = scope;
     }
     const linkedFile = fileLinkTarget(location.href, location.origin, UI_BASE);

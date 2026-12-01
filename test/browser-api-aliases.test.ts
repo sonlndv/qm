@@ -6,6 +6,10 @@ import { API_ALIASES, apiAlias } from "../src/api/browser-session.ts";
 import { apiRoutes } from "../src/api/routes/index.ts";
 import { findRoute } from "../src/api/routes/route.ts";
 import { createServer } from "../src/api/server.ts";
+import { installCronQueue } from "../src/cron/job-queue.ts";
+import { createPgPool } from "../src/persistence/pg-pool.ts";
+import { grantAppRole } from "../src/persistence/app-role-grants.ts";
+import { APP_ROLE, ownerUrl } from "./support/test-tenant.ts";
 import { startQm } from "../src/start.ts";
 import { buildApp } from "../src/wiring.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
@@ -47,14 +51,18 @@ const aliases = [...API_ALIASES]
   .filter(({ path }) => !path.startsWith("/api/admin/"))
   .filter(({ method, target }) => findRoute(apiRoutes, method, concrete(target))?.route.auth !== "public");
 
-async function core(t: TestContext, onBuilt: (built: ReturnType<typeof buildApp>) => void = () => {}): Promise<string> {
+async function core(t: TestContext) {
   const config = testConfig({ signingSecret: SIGNING, publicWebUrl: "https://qm.example.com" });
   const built = stopAtEnd(buildApp(config));
-  onBuilt(built);
+  const ownerDatabaseUrl = ownerUrl(config.databaseUrl!).toString();
+  await installCronQueue(ownerDatabaseUrl);
+  const owner = createPgPool(ownerDatabaseUrl);
+  await grantAppRole(owner.q, APP_ROLE, "pgboss").finally(() => owner.close());
+  await built.openWebPush();
   const server = createServer(built.app, { ...built, ...browserSessionDeps });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
-  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  return { base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, built };
 }
 
 test("each aliased /api path resolves to the browser-enabled /v1 route that serves it", () => {
@@ -80,11 +88,9 @@ test("each aliased /api path resolves to the browser-enabled /v1 route that serv
 });
 
 test("each aliased path answers a cookie-only browser exactly as its /v1 route does, bound to the signed-in person", async (t) => {
-  let flags: ReturnType<typeof buildApp>["featureFlags"] | undefined;
-  const base = await core(t, (built) => {
-    flags = built.featureFlags;
-  });
-  await flags!.setEnabled("inbox_loops", personalScope("alice"), true, "test");
+  const { base, built } = await core(t);
+  await built.featureFlags.setEnabled("web_notifications", personalScope("alice"), true, "test");
+  await built.featureFlags.setEnabled("inbox_loops", personalScope("alice"), true, "test");
   const cookie = browserSessionCookie("alice");
   for (const { path, target } of aliases.filter(({ method }) => method === "GET")) {
     const query = QUERY[path] ?? "";
@@ -125,7 +131,7 @@ test("each aliased write reaches its handler only for the signed-in person on th
       ? realFetch(input, init)
       : Promise.reject(new Error("no outbound network in this test"));
   t.after(() => (globalThis.fetch = realFetch));
-  const base = await core(t);
+  const { base } = await core(t);
   const origin = browserSessionDeps.portalUrl;
   const send = (method: string, path: string, headers: Record<string, string>, body: Record<string, string> = {}) =>
     realFetch(`${base}${path}`, {
@@ -171,8 +177,7 @@ test("each aliased write reaches its handler only for the signed-in person on th
 });
 
 test("browser writes act as the signed-in person under their canonical id", async (t) => {
-  let built!: ReturnType<typeof buildApp>;
-  const base = await core(t, (b) => (built = b));
+  const { base, built } = await core(t);
   const sub = "alice@example.com";
   const spelled = " ALICE@EXAMPLE.COM ";
   const cookie = browserSessionCookie(sub);

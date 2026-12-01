@@ -9,6 +9,7 @@ import type { SessionStateBus, SessionStateEvent } from "../src/runs/session-sta
 import { encodeWirePayload } from "../src/runs/postgres-session-state-bus.ts";
 import { createMemoryEventBus } from "../src/util/event-bus.ts";
 import type { ScopeId } from "../src/types.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { testRuns } from "./support/live-run.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { personalScope } from "../src/types.ts";
@@ -76,6 +77,39 @@ test("a reply already read, or in an app's edit chat, does not notify", async ()
   const appEdit = await cronReplyInto({}, `app-edit:${randomUUID()}`);
   await appEdit.reply("published");
   assert.deepEqual([...read.shown, ...appEdit.shown], []);
+});
+
+test("recovery emits missed replies once, skipping active chats and replies already read", async () => {
+  let now = Date.now();
+  const sessions = createPostgresSessionStore(testDatabaseUrl(), { now: () => now });
+  const bus = createMemoryEventBus<SessionStateEvent>("test");
+  const notices: SessionStateEvent[] = [];
+  bus.subscribe((event) => void notices.push(event));
+  const { recover } = watchReplyNotices({ sessions, bus, notifiable: async () => ["alice@example.com"] });
+  for (const label of ["old", "first", "second", "working", "read"]) {
+    now = Date.now() - (label === "old" ? 365 * 86_400_000 : 0);
+    const session = await sessions.getOrCreateByThread(`web:${label}`, "dm", SCOPE, undefined, "web");
+    await sessions.addParticipant(session.id, "alice@example.com");
+    await sessions.appendDelivery(
+      { sessionId: session.id, turnId: randomUUID() },
+      { kind: "AgentMessage", text: label },
+    );
+    if (label === "read") await sessions.updateParticipantView(session.id, "alice@example.com", { readAt: Date.now() });
+  }
+  const working = async () => new Set(["web:working"]);
+  await Promise.all([recover(testTenant, working), recover(testTenant, working)]);
+  assert.deepEqual(notices.map((event) => [event.threadRef, event.notice?.body]).sort(), [
+    ["web:first", "first"],
+    ["web:old", "old"],
+    ["web:second", "second"],
+  ]);
+  const workingSession = await sessions.getByThread("web:working");
+  assert.ok(workingSession);
+  const after = { sessionId: workingSession.id, principalId: "alice@example.com" };
+  const page = { after, limit: 1, exceptThreadRefs: [] };
+  assert.deepEqual(await sessions.claimReplyNotifications(testTenant, page, "everyone"), []);
+  await recover(testTenant, async () => new Set());
+  assert.deepEqual(notices.map((event) => event.notice?.body).sort(), ["first", "old", "second", "working"]);
 });
 
 test("long replies are cut to fit one session-state event on the Postgres bus", () => {

@@ -668,9 +668,9 @@ function generalPane(): TemplateResult {
   return html`
     <div class="settings-general">
       ${titledSection("Plan", aiAccountsRow())} ${titledSection("Appearance", html`${themeRow()} ${languageRow()}`)}
-      ${titledSection("Chat", html`${openBehaviorRow()} ${pinPromptRow()} ${sendWhileWorkingRow()}`)}
+      ${titledSection("Chat", html`${openBehaviorRow()} ${pinPromptRow()} ${sendWhileWorkingRow()} ${notificationsSettingsRow()}`)}
       ${titledSection("Sidebar", html`${sidebarSurfaceRow()} ${sidebarGroupingRow()}`)}
-      ${titledSection("Desktop", html`${notificationsSettingsRow()} ${desktopRow()}`)}
+      ${titledSection("Desktop", desktopRow())}
       ${titledSection(
         "Connections",
         html`<div class="settings-connections">

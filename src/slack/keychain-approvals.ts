@@ -6,7 +6,7 @@ import { updateSlackMessage } from "./messaging.ts";
 import { escapeSlackText } from "./mrkdwn.ts";
 import { findPostedByKey, postWithVerify, slackReplyArgs } from "./delivery.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
-import { trimTrailingSlashes } from "../util/text.ts";
+import { conversationWebUrl } from "../util/conversation-links.ts";
 import { slackButton } from "./approval-cards.ts";
 import {
   KEYCHAIN_ACTION_IDS,
@@ -69,10 +69,8 @@ export async function keychainApprovalOrigin(
       .catch(swallowAs("slack: approval origin link", null));
     if (typeof result?.permalink === "string") return result.permalink;
   }
-  if (!webUrl || !view.sessionId) return undefined;
-  const url = new URL(`${trimTrailingSlashes(webUrl)}/s/${encodeURIComponent(view.sessionId)}`);
-  if (view.seq !== undefined) url.searchParams.set("seq", String(view.seq));
-  return url.toString();
+  const url = view.sessionId && conversationWebUrl(webUrl, view.sessionId);
+  return url && view.seq !== undefined ? `${url}?seq=${view.seq}` : url;
 }
 
 export async function deliverKeychainCard(

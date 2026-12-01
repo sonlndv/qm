@@ -1,3 +1,4 @@
+import { WEB_VIEWS } from "../../chassis/src/web-pages.ts";
 import type { ActivitySeeds, SuggestedActivity } from "../../chassis/src/suggested-activities.ts";
 
 export type AuthMode = "portal" | "dev";
@@ -25,26 +26,10 @@ export interface Me {
   permissions?: string[];
 }
 
-const VIEWS = [
-  "chats",
-  "inbox",
-  "calendar",
-  "contexts",
-  "webhooks",
-  "crons",
-  "loops",
-  "files",
-  "keychain",
-  "apps",
-  "memory",
-  "skills",
-  "personas",
-  "settings",
-] as const;
-export type View = (typeof VIEWS)[number];
+export type View = (typeof WEB_VIEWS)[number];
 
 export function isView(view: string | null | undefined): view is View {
-  return (VIEWS as readonly (string | null | undefined)[]).includes(view);
+  return (WEB_VIEWS as readonly (string | null | undefined)[]).includes(view);
 }
 
 export const appState = {

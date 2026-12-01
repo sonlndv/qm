@@ -1066,6 +1066,7 @@ export const vi: Catalog = {
     "Generate an App Configuration Token at": "Tạo App Configuration Token tại",
     "Generate Token and Scopes": "Tạo token và phạm vi",
     "Get a notification when": "Nhận thông báo khi",
+    "Get a notification when a reply arrives.": "Nhận thông báo khi có câu trả lời.",
     "Get a notification when a reply lands in a conversation you aren't viewing.":
       "Nhận thông báo khi có trả lời trong cuộc trò chuyện bạn đang không xem.",
     "Get this deployment ready for real conversations. Secrets are validated, encrypted in durable storage, and never displayed again.":
@@ -2486,11 +2487,19 @@ export const vi: Catalog = {
     "Tried writing file": "Đã thử ghi tệp",
     Trust: "Tin cậy",
     "Trust tier": "Mức tin cậy",
+    "Your device is offline": "Thiết bị của bạn đang ngoại tuyến",
+    "will try again when you reconnect.": "sẽ thử lại khi thiết bị có kết nối mạng.",
     "Try again": "Thử lại",
     Tuesday: "Thứ ba",
     "Turn off a departed person's sign-in and stop or archive what they own. Conversations, memory and files stay.":
       "Tắt quyền đăng nhập của người đã rời đi và dừng hoặc lưu trữ những gì họ sở hữu. Cuộc trò chuyện, memory và tệp vẫn được giữ.",
     "Turn off auto-sync": "Tắt tự động đồng bộ",
+    "Turn off": "Tắt",
+    "to your Home Screen to get notifications.": "vào Màn hình chính để nhận thông báo.",
+    "Allow notifications for this site in your browser's site settings.":
+      "Cho phép thông báo cho trang web này trong phần cài đặt trang web của trình duyệt.",
+    "Allow notifications in your device settings.": "Cho phép thông báo trong phần cài đặt của thiết bị.",
+    "Couldn't update notifications. Try again.": "Không thể cập nhật thông báo. Hãy thử lại.",
     "Turn on": "Bật",
     "Turn on auto-sync": "Bật tự động đồng bộ",
     "Turn this cron on": "Bật cron này",

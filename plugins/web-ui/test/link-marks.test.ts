@@ -51,7 +51,7 @@ test("leaves other links alone", () => {
 
 test("prefixes links to QM conversations with the conversation mark, and nothing else", () => {
   const marked = (url: string) => render(`[x](${url})`).querySelector("svg")?.getAttribute("class");
-  for (const url of ["https://qm.example.com/s/a1", "https://qm.example.com/c/a1?seq=4", "/sessions/a1"])
+  for (const url of ["https://qm.example.com/s/a1", "https://qm.example.com/s/a1?seq=4", "/s/a1"])
     assert.equal(marked(url), "conversation-mark", url);
   for (const url of [
     "https://qm.example.com/files",

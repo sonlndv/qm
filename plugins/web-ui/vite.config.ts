@@ -1,4 +1,4 @@
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig, type Manifest, type Plugin } from "vite";
 import { fileURLToPath } from "node:url";
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
@@ -50,6 +50,26 @@ export function precompressStaticAssets(): Plugin {
   };
 }
 
+function precacheShellAssets(): Plugin {
+  return {
+    name: "qm-precache-shell-assets",
+    apply: "build",
+    writeBundle({ dir }) {
+      const { base } = this.environment.config;
+      const manifest: Manifest = JSON.parse(readFileSync(join(dir!, ".vite/manifest.json"), "utf8"));
+      const chunks = new Set(["index.html"]);
+      const assets = new Set<string>();
+      for (const key of chunks) {
+        const chunk = manifest[key];
+        for (const file of [chunk.file, ...(chunk.css ?? [])]) assets.add(base + file);
+        for (const dependency of chunk.imports ?? []) chunks.add(dependency);
+      }
+      const worker = join(dir!, "sw.js");
+      writeFileSync(worker, `self.qmAssets = ${JSON.stringify([...assets])};\n${readFileSync(worker, "utf8")}`);
+    },
+  };
+}
+
 function emojiTablePlugin(): Plugin {
   return {
     name: "qm-emoji-table",
@@ -61,8 +81,8 @@ function emojiTablePlugin(): Plugin {
 }
 
 export default defineConfig({
-  base: process.env.WEB_UI_BASE ?? "/",
-  plugins: [emojiTablePlugin(), precompressStaticAssets()],
+  plugins: [emojiTablePlugin(), precacheShellAssets(), precompressStaticAssets()],
+  worker: { rollupOptions: { output: { entryFileNames: "[name].js" } } },
   resolve: {
     alias: [
       { find: /^katex$/, replacement: here("src/lazy-katex.ts") },
@@ -82,6 +102,7 @@ export default defineConfig({
     ],
   },
   build: {
+    manifest: true,
     outDir: "dist-web",
     rollupOptions: { input: { main: here("index.html"), shared: here("shared.html") } },
     emptyOutDir: true,

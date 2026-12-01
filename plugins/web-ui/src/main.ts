@@ -1,4 +1,7 @@
+import serviceWorkerUrl from "./sw.js?worker&url";
 import "./locale";
+import { reportHandledError } from "./browser-errors";
+import { inDesktopApp } from "./desktop-computer";
 import "dockview-core/dist/styles/dockview.css";
 import "./model-picker.css";
 import "./tooltip.css";
@@ -107,3 +110,9 @@ document.addEventListener(
 
 registerChatSearchHotkey();
 void bootSafely();
+
+if ("serviceWorker" in navigator && !inDesktopApp() && document.querySelector('meta[name="qm-release"]')) {
+  void navigator.serviceWorker
+    .register(serviceWorkerUrl)
+    .catch((error: unknown) => reportHandledError("service worker", error));
+}

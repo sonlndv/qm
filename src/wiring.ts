@@ -348,7 +348,8 @@ import { finishProcessCredentials } from "./credentials/execute-files.ts";
 import { createTurnStream } from "./runs/turn-stream.ts";
 import type { SessionStateBus } from "./runs/session-state-bus.ts";
 import { createPostgresSessionStateBus } from "./runs/postgres-session-state-bus.ts";
-import { watchReplyNotices } from "./notifications/reply-notifications.ts";
+import { openWebPush, type createWebPush } from "./notifications/web-push.ts";
+import { createReplyNoticeSweeper, watchReplyNotices } from "./notifications/reply-notifications.ts";
 import type { RunActivityStore } from "./runs/run-activity-store.ts";
 import { createPostgresRunActivityStore } from "./runs/postgres-run-activity-store.ts";
 import { createApp, type App } from "./api/app.ts";
@@ -492,6 +493,8 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   sandboxResources: SandboxResources;
   blobTransfer: BlobTransferStore;
   fileUploads?: DirectFileUploads;
+  webPush?: ReturnType<typeof createWebPush>;
+  openWebPush(): Promise<void>;
   featureFlags: FeatureFlagStore;
   decisions: DecisionStore;
   replayDedupe: ReplayDedupe;
@@ -680,7 +683,8 @@ export function buildApp(
   });
   const skillPacks = createSkillPackStore({ backing: artifactMap<SkillPack>("skill_packs") });
   const skillBundles = createSkillBundleStore({ backing: artifactMap<SkillBundle>("skill_bundles") });
-  const featureFlags = createFeatureFlagStore(artifactMap<FeatureFlagRecord>("feature_flags"));
+  const featureFlagRows = artifactMap<FeatureFlagRecord>("feature_flags");
+  const featureFlags = createFeatureFlagStore(featureFlagRows);
   const teams = createPostgresTeamStore(databaseUrl, featureFlags, scopeId("org", config.orgId));
   const decisions = createPostgresDecisionStore(databaseUrl);
   const slackKeyMaterial = config.connectorSecretKey ?? randomBytes(32);
@@ -2491,9 +2495,13 @@ export function buildApp(
       if (root) await settle(root);
     })().catch(swallowAs("session-state: terminal emit", undefined));
   });
-  watchReplyNotices({
+  let webPush: Core["webPush"];
+  const replyNotices = watchReplyNotices({
     bus: sessionStateBus,
     sessions,
+    get enqueuePush() {
+      return webPush?.enqueue;
+    },
     notifiable: () => enabledPeople(featureFlags, "web_notifications"),
   });
   let lastSignalPrune = 0;
@@ -2587,6 +2595,14 @@ export function buildApp(
     1_000,
     { label: "session-returns", immediate: true },
   );
+  const replyNoticeSweeper = createReplyNoticeSweeper({
+    sessions,
+    runs,
+    leaderLease,
+    featureFlagRows,
+    recover: replyNotices.recover,
+    workPush: () => webPush?.work(featureFlags),
+  });
   const runResultSweeper = createSweeper(
     () => advisoryLock.tryWithLock("run-result-sweep", () => runResultRecovery.sweep()),
     60_000,
@@ -3011,6 +3027,7 @@ export function buildApp(
       orphanedSignalSweeper.start();
       sessionReturnSweeper.start();
       runResultSweeper.start();
+      replyNoticeSweeper.start();
       approvalDeliverySweeper.start();
       webTranscriptSweeper.start();
       genericChatDelivery?.start();
@@ -3049,8 +3066,10 @@ export function buildApp(
       orphanedSignalSweeper.stop(),
       sessionReturnSweeper.stop(),
       runResultSweeper.stop(),
+      replyNoticeSweeper.stop(),
       approvalDeliverySweeper.stop(),
       webTranscriptSweeper.stop(),
+      webPush?.stopWork(),
       genericChatDelivery?.stop(),
       preemptionSweeper.stop(),
       worker.stopClaims(),
@@ -3120,6 +3139,7 @@ export function buildApp(
           layerChanges.close?.(),
         ].map((closing) => closing?.catch(reportFailureAs("shutdown: close event stores", undefined))),
       );
+      await webPush?.close();
       await agent.close?.();
       await semanticMemory.close();
       await flyTunnel?.stop();
@@ -3170,6 +3190,12 @@ export function buildApp(
     sandboxResources,
     blobTransfer,
     fileUploads,
+    get webPush() {
+      return webPush;
+    },
+    async openWebPush() {
+      webPush = await openWebPush(pgArtifactMap.pool, config);
+    },
     featureFlags,
     decisions,
     replayDedupe,

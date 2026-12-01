@@ -71,6 +71,10 @@ export default tseslint.config(
     languageOptions: { globals: globals.node },
   },
   {
+    files: ["plugins/web-ui/src/sw.js"],
+    languageOptions: { globals: globals.serviceworker },
+  },
+  {
     files: ["plugins/web-ui/src/admin/controller.js", "apps-seed/*/public/**/*.js"],
     languageOptions: { globals: globals.browser },
   },

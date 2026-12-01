@@ -1,4 +1,19 @@
 import "./support/auto-fake-sprites.ts";
+import { spawnSync } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
+import { randomBytes, randomUUID, createECDH } from "node:crypto";
+import { DELIVERY_MAX_AGE_MS } from "../src/delivery/delivery-store.ts";
+import { createPgPool } from "../src/persistence/pg-pool.ts";
+import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
+import { REPLY_RECOVERY_INTERVAL_MS, watchReplyNotices } from "../src/notifications/reply-notifications.ts";
+import { createMemoryEventBus } from "../src/util/event-bus.ts";
+import type { SessionStateEvent } from "../src/runs/session-state-bus.ts";
+import { createWebPush, openWebPush } from "../src/notifications/web-push.ts";
+import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
+import { installCronQueue, poolBoss } from "../src/cron/job-queue.ts";
+import { grantAppRole } from "../src/persistence/app-role-grants.ts";
+import { settle } from "./support/settle.ts";
+import { APP_ROLE, ownerUrl, testTenant } from "./support/test-tenant.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
@@ -166,4 +181,216 @@ test("/me names another person in the directory as the teammate, skipping the as
   ]);
   assert.equal((await me(cookie)).teammate, "Cy Lin");
   await built.directory.replace([]);
+});
+
+test("a replacement worker delivers after a crash and retires expired subscriptions", async (t) => {
+  const pool = createPgPool(config.databaseUrl!);
+  const key = deriveConnectorKey(config.connectorSecretKey!, "web-push");
+  const calls: string[] = [];
+  let active = 0;
+  let peak = 0;
+  const errors = t.mock.method(console, "error", () => {});
+  const push = await openWebPush(pool, { ...config, publicWebUrl: "https://qm.test" });
+  assert.ok(push);
+  const worker = createWebPush(pool, key, "https://qm.test", async (url, request) => {
+    assert.equal(new Headers(request?.headers).get("content-encoding"), "aes128gcm");
+    const ttl = Number(new Headers(request?.headers).get("ttl"));
+    assert.ok(ttl > 0 && ttl <= DELIVERY_MAX_AGE_MS / 1000);
+    assert.ok(request?.body instanceof Uint8Array && request.body.byteLength <= 4096);
+    calls.push(String(url));
+    if (calls.length === 1) return new Response(null, { status: 503, headers: { "retry-after": "120" } });
+    if (calls.length === 2) throw new TypeError("fetch failed");
+    if (calls.length === 3) return new Response(null, { status: 503 });
+    if (calls.length === 4) return new Response(null, { status: 201 });
+    if (calls.length === 5) return new Response(`  BadJwtToken ${url}  `, { status: 403 });
+    if (calls.length === 8) return new Response(null, { status: 429, headers: { "retry-after": "31536000" } });
+    peak = Math.max(peak, ++active);
+    await delay(100);
+    active--;
+    return new Response(null, { status: String(url).endsWith("missing") ? 404 : 410 });
+  });
+  const owner = createPgPool(ownerUrl(config.databaseUrl!).toString());
+  const boss = poolBoss(() => owner, { migrate: false, supervise: false, schedule: false });
+  try {
+    const at = await serve({ webPush: push });
+    const person = "push@example.com";
+    const headers = {
+      cookie: browserSessionCookie(person),
+      origin: "https://qm.test",
+      "content-type": "application/json",
+    };
+    assert.deepEqual((await me(headers.cookie, at)).permissions, []);
+    await built.featureFlags.setEnabled("web_notifications", scopeId("personal", person), true, "test");
+    assert.deepEqual((await me(headers.cookie)).permissions, ["notifications"]);
+    assert.deepEqual((await me(headers.cookie, at)).permissions, ["notifications", "web_push"]);
+    const [fromRoute, fromOtherCore] = await Promise.all([
+      fetch(at + "/api/push/key", { headers }).then((r) => r.json()),
+      createWebPush(pool, key, "https://qm.test").publicKey(testTenant),
+    ]);
+    assert.deepEqual(fromRoute, { publicKey: fromOtherCore });
+    const endpoint = "https://push.example.com/device";
+    const keys = {
+      p256dh: createECDH("prime256v1").generateKeys().toString("base64url"),
+      auth: randomBytes(16).toString("base64url"),
+    };
+    const status = async (cookie = headers.cookie, subscriptionKeys = keys) =>
+      (
+        await fetch(at + "/api/push/subscription/status", {
+          method: "POST",
+          headers: { ...headers, cookie },
+          body: JSON.stringify({ endpoint, keys: subscriptionKeys }),
+        })
+      ).json();
+    const register = await fetch(at + "/api/push/subscription", {
+      headers,
+      method: "POST",
+      body: JSON.stringify({ person: "other", endpoint, keys }),
+    });
+    assert.equal(register.status, 200, await register.text());
+    assert.deepEqual(await status(), { subscribed: true });
+    assert.deepEqual(await status(browserSessionCookie("other")), { subscribed: false });
+    for (const rotated of [{ ...keys, auth: randomBytes(16).toString("base64url") }, { ...keys, p256dh: fromOtherCore }]) {
+      assert.deepEqual(await status(headers.cookie, rotated), { subscribed: false });
+    }
+    const sessions = createPostgresSessionStore(config.databaseUrl!, { now: () => Date.now() - 365 * 86_400_000 });
+    const session = await sessions.getOrCreateByThread("web:push:inbox", "dm", personalScope(person), undefined, "web");
+    await sessions.addParticipant(session.id, person, "t".repeat(4000));
+    await sessions.addParticipant(session.id, "other");
+    await sessions.addParticipant(session.id, "desktop");
+    const reply = async () =>
+      sessions.appendDelivery(
+        { sessionId: session.id, turnId: randomUUID() },
+        { kind: "AgentMessage", text: "é".repeat(4000) },
+      );
+    await reply();
+    await built.featureFlags.setEnabled("web_notifications", personalScope("other"), true, "test");
+    await push.save(testTenant, "other", { endpoint: endpoint + "/other", keys });
+    const bus = createMemoryEventBus<SessionStateEvent>("test");
+    const shown: string[] = [];
+    bus.subscribe((event) => void shown.push(...(event.participants ?? [])));
+    const notices = watchReplyNotices({
+      sessions,
+      bus,
+      notifiable: async () => [person, "desktop"],
+      enqueuePush: push.enqueue,
+    });
+    const recover = () => notices.recover(testTenant, async () => new Set());
+    await push.work(built.featureFlags);
+    await recover();
+    assert.deepEqual(shown, ["desktop"]);
+    await installCronQueue(ownerUrl(config.databaseUrl!).toString());
+    await grantAppRole(owner.q, APP_ROLE, "pgboss");
+    await push.work(built.featureFlags);
+    await push.stopWork();
+    await sessions.claimReplyNotifications(testTenant, session.id, ["other"], push.enqueue);
+    await built.featureFlags.setEnabled("web_notifications", personalScope("other"), false, "test");
+    const claim = () => sessions.claimReplyNotifications(testTenant, session.id, [person], push.enqueue);
+    await assert.rejects(
+      sessions.claimReplyNotifications(testTenant, session.id, [person], async (client, claims) => {
+        await push.enqueue(client, claims);
+        throw new Error("roll back push jobs");
+      }),
+      { message: "roll back push jobs" },
+    );
+    await recover();
+    assert.deepEqual(shown, ["desktop", person]);
+    assert.deepEqual(await claim(), []);
+    await owner.q("INSERT INTO tenants DEFAULT VALUES");
+    const pauseTenant = () =>
+      owner.q(`UPDATE tenants SET settings = settings || '{"serving":false}' WHERE id = $1`, [testTenant.id]);
+    await pauseTenant();
+    await worker.open();
+    await worker.work(built.featureFlags);
+    const queue = "web-reply-push";
+    await boss.start();
+    const pending = () => boss.findJobs<{ deadline: number }>(queue, { queued: true });
+    await settle(async () => {
+      const jobs = await boss.findJobs(queue);
+      return jobs.every((job) => job.state === "completed" || job.state === "retry") && jobs.some((job) => job.state === "retry");
+    });
+    assert.equal((await boss.findJobs(queue, { data: { person: "other" } }))[0]?.state, "completed");
+    const [paused] = await pending();
+    assert.ok(paused && paused.startAfter.getTime() > Date.now());
+    assert.equal(paused.state, "retry");
+    assert.ok(paused.startAfter.getTime() <= Date.now() + REPLY_RECOVERY_INTERVAL_MS);
+    assert.deepEqual(calls, []);
+    await owner.q("UPDATE tenants SET settings = settings - 'serving' WHERE id = $1", [testTenant.id]);
+    const resumedAt = Date.now();
+    await boss.update(queue, undefined, { id: paused.id, startAfter: new Date(resumedAt) });
+    await settle(async () => (await pending()).some((job) => job.id !== paused.id));
+    const [replacement] = await pending();
+    assert.ok(replacement);
+    assert.ok(replacement.startAfter.getTime() >= resumedAt + 120_000);
+    assert.equal(replacement.data.deadline, paused.data.deadline);
+    await worker.stopWork();
+    await boss.update(queue, undefined, { id: replacement.id, startAfter: new Date() });
+    const crashWorker = `
+      import { PgBoss } from "pg-boss";
+      const boss = new PgBoss({ connectionString: process.env.DATABASE_URL, migrate: false, schedule: false });
+      await boss.start();
+      const [job] = await boss.fetch("web-reply-push");
+      if (!job) throw new Error("Expected a pending push");
+      process.kill(process.pid, "SIGKILL");
+    `;
+    const crash = spawnSync(process.execPath, ["--input-type=module", "-e", crashWorker], {
+      env: { ...process.env, DATABASE_URL: config.databaseUrl },
+      encoding: "utf8",
+    });
+    assert.equal(crash.signal, "SIGKILL", crash.stderr);
+    await owner.q("UPDATE pgboss.job SET started_on = now() - expire_seconds * interval '1 second' WHERE id = $1", [
+      replacement.id,
+    ]);
+    await owner.q("UPDATE pgboss.queue SET monitor_on = NULL WHERE name = $1", [queue]);
+    await boss.supervise(queue);
+    await worker.work(built.featureFlags);
+    await settle(async () => {
+      for (const job of await pending()) await boss.update(queue, undefined, { id: job.id, startAfter: new Date() });
+      return calls.length === 4;
+    });
+    assert.deepEqual(calls, Array(4).fill(endpoint));
+    await worker.stopWork();
+    await reply();
+    await claim();
+    await reply();
+    await claim();
+    await worker.work(built.featureFlags);
+    await settle(async () => errors.mock.calls.some((c) => String(c.arguments[0]).includes("BadJwtToken")));
+    const error = String(errors.mock.calls.at(-1)?.arguments[0]);
+    assert.ok(error.includes("https://push.example.com responded with HTTP 403 BadJwtToken [redacted]"), error);
+    assert.ok(!error.includes("/device"));
+    const missing = "https://push.example.com/missing";
+    await push.save(testTenant, person, { endpoint: missing, keys });
+    await reply();
+    await claim();
+    await settle(
+      async () =>
+        !(await push.registered(testTenant, person, { endpoint, keys })) &&
+        !(await push.registered(testTenant, person, { endpoint: missing, keys })),
+    );
+    assert.deepEqual(await status(), { subscribed: false });
+    assert.equal(peak, 2);
+    assert.deepEqual(calls.sort(), [...Array(6).fill(endpoint), missing]);
+    await push.save(testTenant, person, { endpoint, keys });
+    await reply();
+    await claim();
+    const expired = () => errors.mock.calls.some((c) => String(c.arguments[0]).includes("push expired undelivered"));
+    await settle(async () => expired());
+    assert.ok(expired());
+    assert.deepEqual(await pending(), []);
+    await worker.stopWork();
+    await pauseTenant();
+    await reply();
+    await claim();
+    const clock = Date.now.bind(Date);
+    t.mock.method(Date, "now", () => clock() + DELIVERY_MAX_AGE_MS);
+    await worker.work(built.featureFlags);
+    const pausedExpiry = () =>
+      errors.mock.calls.some((c) => String(c.arguments[0]).includes(`tenant=${testTenant.id} paused=true`));
+    await settle(async () => pausedExpiry());
+    assert.ok(pausedExpiry());
+    assert.equal(calls.length, 8);
+  } finally {
+    await Promise.all([push.close(), worker.close(), boss.stop()]);
+    await Promise.all([pool.close(), owner.close()]);
+  }
 });

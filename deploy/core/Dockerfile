@@ -11,8 +11,6 @@ RUN npm ci --prefix deploy/connector-sdk --ignore-scripts --no-audit --no-fund \
 
 FROM node:24.22.3-alpine3.24@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS web-ui-build
 WORKDIR /app/plugins/web-ui
-ARG WEB_UI_BASE=/
-ENV WEB_UI_BASE=$WEB_UI_BASE
 ENV NODE_OPTIONS=--max-old-space-size=4096
 COPY plugins/web-ui/package.json plugins/web-ui/package-lock.json ./
 RUN npm ci --no-audit --no-fund

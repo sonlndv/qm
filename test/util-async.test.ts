@@ -8,6 +8,7 @@ import {
   createTtlRefresh,
   fetchWithRetry,
   jitteredBackoffMs,
+  providerRetryAfterMs,
   retryAfterMs,
   retryOperation,
 } from "../src/util/async.ts";
@@ -182,7 +183,9 @@ test("withAbort skips an already cancelled operation and preserves the reason", 
 test("retryAfterMs reads seconds or an HTTP date and caps the wait", () => {
   assert.equal(retryAfterMs(new Headers({ "retry-after": "2" })), 2_000);
   assert.equal(retryAfterMs(new Headers({ "retry-after": "0" })), 0);
-  assert.equal(retryAfterMs(new Headers({ "retry-after": "900" })), 30_000);
+  const long = new Headers({ "retry-after": "900" });
+  assert.equal(providerRetryAfterMs(long), 900_000);
+  assert.equal(retryAfterMs(long), 30_000);
   const now = Date.parse("2026-09-18T12:00:00Z");
   assert.equal(retryAfterMs(new Headers({ "retry-after": "Fri, 18 Sep 2026 12:00:05 GMT" }), now), 5_000);
   assert.equal(retryAfterMs(new Headers({ "retry-after": "Fri, 18 Sep 2026 11:00:00 GMT" }), now), 0);

@@ -1,3 +1,4 @@
+import { authBrokerMount } from "../../chassis/src/auth-broker-config.ts";
 import {
   DESKTOP_LAUNCH_SCRIPT,
   DESKTOP_LAUNCH_SCRIPT_HASH,
@@ -181,19 +182,12 @@ const OIDC: OidcConfig = {
 };
 const OIDC_JWKS_CONFIGURED = Boolean(process.env.OIDC_JWKS_URI?.trim());
 
-const AUTH_BROKER_UPSTREAM = (process.env.AUTH_BROKER_UPSTREAM ?? "").replace(/\/$/, "");
-const AUTH_BROKER_PREFIX = (process.env.AUTH_BROKER_PREFIX ?? "/idp").replace(/\/$/, "");
-const BROKER_PUBLIC_ROUTES: ReadonlyArray<{ method: string; path: string }> = [
-  { method: "GET", path: "/authorize" },
-  { method: "POST", path: "/authorize" },
-  { method: "GET", path: "/verify" },
-  { method: "POST", path: "/verify" },
-];
+const { prefix: AUTH_BROKER_PREFIX, upstream: AUTH_BROKER_UPSTREAM, paths: brokerPaths } = authBrokerMount(process.env);
 
 export function brokerRouteFor(method: string, pathname: string): string | null {
-  if (!AUTH_BROKER_UPSTREAM || !AUTH_BROKER_PREFIX || !pathname.startsWith(`${AUTH_BROKER_PREFIX}/`)) return null;
-  const rest = pathname.slice(AUTH_BROKER_PREFIX.length);
-  return BROKER_PUBLIC_ROUTES.some((route) => route.method === method && route.path === rest) ? rest : null;
+  return (method === "GET" || method === "POST") && brokerPaths.includes(pathname)
+    ? pathname.slice(AUTH_BROKER_PREFIX.length)
+    : null;
 }
 
 const XFF_TRUSTED_HOPS = Math.max(0, Math.trunc(Number(process.env.PORTAL_XFF_TRUSTED_HOPS ?? 0)) || 0);

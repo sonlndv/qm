@@ -1,3 +1,4 @@
+import { sessionPath } from "../../plugins/chassis/src/web-pages.ts";
 import { HeldTurnError, NonRetryableTurnError } from "../core/turn-error.ts";
 import { assertSwarmRun, type SwarmRunFence } from "./swarm-fence.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -296,7 +297,7 @@ export function createSwarmService(deps: {
   };
   const view = (member: SwarmMember): SwarmMember => ({
     ...member,
-    ...(member.sessionId ? { sessionUrl: `/web-ui/s/${encodeURIComponent(member.sessionId)}` } : {}),
+    ...(member.sessionId ? { sessionUrl: sessionPath(member.sessionId) } : {}),
   });
 
   async function authority(caller: SwarmCaller): Promise<{ auth: Authority; swarm: Swarm | null }> {

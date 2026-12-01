@@ -393,7 +393,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
     ...createSessionSearch(q),
     ...createLlmCaptures({ db, now }),
     ...createSessionItems({ db, now }),
-    ...createSessionParticipants(q),
+    ...createSessionParticipants(db),
     ...createSessionAdminReads(q),
     ...createSessionSpend({ db, now }),
   };

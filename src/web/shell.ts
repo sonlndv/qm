@@ -5,6 +5,9 @@ import { tmpdir } from "node:os";
 import { extname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { analyticsHookConfig } from "../../plugins/chassis/src/analytics-config.ts";
+import { authBrokerMount } from "../../plugins/chassis/src/auth-broker-config.ts";
+import { isDnsLabel } from "../../plugins/chassis/src/dns-label.ts";
+import { classifyWebPath } from "../../plugins/chassis/src/web-pages.ts";
 import { browserErrorConfig } from "../../plugins/chassis/src/browser-error-config.ts";
 import { injectBranding, type OrgBranding } from "../../plugins/chassis/src/branding.ts";
 import { escapeHtml, gzipAccepted, json, relayStream, sendBuffered } from "../../plugins/chassis/src/http.ts";
@@ -24,7 +27,7 @@ import {
 
 export interface WebReleases {
   live(): Promise<string>;
-  document(name: string): Promise<string>;
+  document(name: string, release?: string): Promise<string>;
   file(path: string, gzip: boolean): Promise<{ body: Readable; gzip: boolean } | null>;
 }
 
@@ -35,6 +38,8 @@ export interface WebShell {
 }
 
 const BUNDLED_WEB_UI = fileURLToPath(new URL("../../plugins/web-ui/dist-web", import.meta.url));
+
+const ORG_ICON = "/favicon.svg";
 
 const CONTENT_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -140,6 +145,7 @@ export function createWebShell(
   releases: WebReleases = bundledReleases(webReleaseStore(config)),
 ): WebShell {
   const csp = spaCsp(env, "'self'");
+  const { paths: brokerPaths } = authBrokerMount(env);
   const appsDomain = (config.deployAppsDomain ?? "").toLowerCase();
   const security = (headers: Record<string, string>, policy = csp): Record<string, string> => ({
     ...headers,
@@ -164,12 +170,19 @@ export function createWebShell(
     let release: string;
     try {
       release = await releases.live();
-      html = await releases.document("index.html");
+      html = await releases.document("index.html", release);
+      if (env.PORTAL_FAVICON_SVG) {
+        const link = '<link rel="apple-touch-icon"';
+        const start = html.indexOf(link);
+        const end = html.indexOf(">", start);
+        if (start >= 0 && end > start)
+          html = html.slice(0, start) + `${link} href="${ORG_ICON}" />` + html.slice(end + 1);
+      }
     } catch (error) {
       return unavailable(res, "index.html", error);
     }
     const { "x-frame-options": framing, ...headers } = security(
-      { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" },
+      { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache", "x-qm-release": release },
       policy,
     );
     if (policy === csp) headers["x-frame-options"] = framing!;
@@ -178,17 +191,29 @@ export function createWebShell(
     sendBuffered(res, 200, headers, await branded(stamped));
   }
 
-  async function serveStatic(res: ServerResponse, urlPath: string): Promise<void> {
-    let decoded: string;
+  async function serviceWorker(res: ServerResponse): Promise<void> {
     try {
-      decoded = decodeURIComponent(urlPath);
-    } catch {
-      return json(res, 400, { error: "bad_request" });
+      const release = await releases.live();
+      const template = await releases.document("sw.js", release);
+      const headers = security({ "content-type": CONTENT_TYPES[".js"]!, "cache-control": "no-cache" });
+      sendBuffered(res, 200, headers, `self.qmShell = ${JSON.stringify({ release, brokerPaths })};\n${template}`);
+    } catch (error) {
+      unavailable(res, "sw.js", error);
     }
-    const rel = posix.normalize(decoded).replace(/^\/+/, "");
-    if (rel === ".." || rel.startsWith("../") || rel.includes("\\")) return json(res, 403, { error: "forbidden" });
-    if (rel.includes("\0")) return json(res, 404, { error: "not_found" });
-    if (!extname(rel) || rel === "index.html") return document(res, csp);
+  }
+
+  async function serveStatic(res: ServerResponse, url: URL): Promise<void> {
+    const path = classifyWebPath(url, brokerPaths);
+    if (typeof path === "object") {
+      const slug = (url.searchParams.get("slug") ?? "").toLowerCase();
+      const embedded = path.page === "app-embed" && appsDomain && isDnsLabel(slug);
+      return document(res, embedded ? spaCsp(env, `'self' ${slug}.${appsDomain}`) : csp);
+    }
+    if (path === 400) return json(res, 400, { error: "bad_request" });
+    if (path === 403) return json(res, 403, { error: "forbidden" });
+    if (path === 404) return json(res, 404, { error: "not_found" });
+    const rel = posix.normalize(path).slice(1);
+    if (!extname(rel)) return json(res, 404, { error: "not_found" });
     let found: Awaited<ReturnType<WebReleases["file"]>>;
     try {
       found = await releases.file(rel, gzipAccepted(res.req));
@@ -212,20 +237,21 @@ export function createWebShell(
     const body = {
       name,
       short_name: name,
+      id: "/",
       start_url: "/",
       scope: "/",
       display: "standalone",
       orientation: "any",
       background_color: "#ffffff",
       theme_color: "#ffffff",
-      icons: [
-        {
-          src: env.PORTAL_FAVICON_SVG ? "/favicon.svg" : "/brand-mark.svg",
-          sizes: "any",
-          type: "image/svg+xml",
-          purpose: "any maskable",
-        },
-      ],
+      shortcuts: [{ name: "New chat", url: "/new?q=" }],
+      icons: env.PORTAL_FAVICON_SVG
+        ? [{ src: ORG_ICON, sizes: "any", type: "image/svg+xml", purpose: "any" }]
+        : [
+            { src: "/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
+            { src: "/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
+            { src: "/icon-maskable-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
+          ],
     };
     res.writeHead(200, { "content-type": "application/manifest+json; charset=utf-8", "cache-control": "no-cache" });
     res.end(JSON.stringify(body));
@@ -236,12 +262,11 @@ export function createWebShell(
     async serve(req, res) {
       const url = new URL(req.url ?? "/", "http://localhost");
       const path = url.pathname;
-      if (req.method !== "GET" || path.startsWith("/api/")) return json(res, 404, { error: "not found" });
+      if (req.method !== "GET" || path.startsWith("/api/") || brokerPaths.includes(path))
+        return json(res, 404, { error: "not found" });
       if (path === "/manifest.webmanifest") return manifest(res);
-      const slug = (url.searchParams.get("slug") ?? "").toLowerCase();
-      if ((path === "/app-edit" || path === "/app-share") && appsDomain && /^[a-z0-9-]{1,63}$/.test(slug))
-        return document(res, spaCsp(env, `'self' ${slug}.${appsDomain}`));
-      return serveStatic(res, path === "/" ? "/index.html" : path);
+      if (path === "/sw.js") return serviceWorker(res);
+      return serveStatic(res, url);
     },
     async sharePage(res, status, transcript) {
       let template: string;

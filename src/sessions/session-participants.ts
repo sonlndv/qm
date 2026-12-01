@@ -1,3 +1,4 @@
+import { fold } from "../identity/user-tenancy.ts";
 import { foldPrincipalId, rosterIds } from "../directory/person.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
 import { likeContains } from "../persistence/like.ts";
@@ -35,9 +36,10 @@ export const participantSessionsSql = (extraWhere: string, columns = "s.*"): str
      JOIN participants p ON p.session_id = s.id
     WHERE ${samePerson("p.principal_id", "$1")}${extraWhere}`;
 
-export function createSessionParticipants(
-  q: PgPool["q"],
-): Pick<
+export function createSessionParticipants({
+  q,
+  forTenant,
+}: Pick<PgPool, "q" | "forTenant">): Pick<
   SessionStore,
   | "addParticipant"
   | "removeParticipant"
@@ -206,28 +208,63 @@ export function createSessionParticipants(
       return rows.map((r) => r.principal_id as string);
     },
 
-    async claimReplyNotifications(sessionId, people): Promise<ReplyNotificationClaim[]> {
+    async claimReplyNotifications(tenant, target, people, enqueuePush): Promise<ReplyNotificationClaim[]> {
       const audience = people === "everyone" ? null : [...new Set(people.flatMap((id) => [id, foldPrincipalId(id)]))];
-      const rows = await q(
-        `WITH reply AS (
-           SELECT e.text, ${msOf("e.created_at")} AS at FROM items e
-            WHERE e.tenant_id = ${TENANT} AND e.session_id = $1 AND ${AGENT_REPLY_ITEM("e")}
-            ORDER BY e.seq DESC LIMIT 1
-         )
-         UPDATE participants p SET notified_at = reply.at
-           FROM sessions s, reply
-          WHERE p.session_id = $1 AND s.id = p.session_id AND s.parent_session_id IS NULL AND s.surface = 'web' AND ${LISTED_SIDE_CHAT}
-            AND NOT starts_with(s.thread_ref, 'web:' || p.principal_id || ':app-edit:')
-            AND ($2::text[] IS NULL OR p.principal_id = ANY($2::text[]) OR lower(p.principal_id) = ANY($2::text[]))
-            AND reply.at > COALESCE(p.read_at, 0) AND reply.at > COALESCE(p.notified_at, 0)
-         RETURNING p.principal_id, COALESCE(p.title, s.title) AS title, COALESCE(reply.text, '') AS text`,
-        [sessionId, audience],
-      );
-      return rows.map((r) => ({
-        principalId: r.principal_id as string,
-        title: (r.title as string | null) ?? null,
-        text: r.text as string,
-      }));
+      const live = typeof target === "string";
+      const desktopOnly =
+        enqueuePush === "desktop-only"
+          ? `AND NOT EXISTS (SELECT 1 FROM web_push_subscriptions sub
+                            WHERE sub.tenant_id = p.tenant_id AND sub.person = ${fold("p.principal_id")})`
+          : "";
+      const recoveryPage = live
+        ? ""
+        : `AND ($5::text IS NULL OR (p.session_id, p.principal_id) > ($5, $6::text))
+           ORDER BY p.session_id, p.principal_id LIMIT $4`;
+      return forTenant(tenant).transaction(async (client) => {
+        const { rows } = await client.query<Record<string, unknown>>(
+          `WITH pending AS (
+             SELECT p.tenant_id, p.session_id, p.principal_id, s.thread_ref, COALESCE(p.title, s.title) AS title,
+                    e.seq, e.text, ${msOf("e.created_at")} AS at
+               FROM participants p
+               JOIN sessions s ON s.tenant_id = p.tenant_id AND s.id = p.session_id
+               CROSS JOIN LATERAL (
+                 SELECT i.seq, i.text, i.created_at FROM items i
+                  WHERE i.tenant_id = $3 AND i.session_id = ${live ? "$1" : "p.session_id"} AND ${AGENT_REPLY_ITEM("i")}
+                  ORDER BY i.seq DESC LIMIT 1
+               ) e
+              WHERE p.tenant_id = $3 AND ${msOf("e.created_at")} > GREATEST(COALESCE(p.read_at, 0), COALESCE(p.notified_at, 0))
+                AND ${live ? "s.id = $1" : "s.thread_ref <> ALL($1::text[])"}
+                AND s.parent_session_id IS NULL AND s.surface = 'web' AND ${LISTED_SIDE_CHAT}
+                AND NOT starts_with(s.thread_ref, 'web:' || p.principal_id || ':app-edit:')
+                AND ($2::text[] IS NULL OR p.principal_id = ANY($2::text[]) OR lower(p.principal_id) = ANY($2::text[]))
+              ${desktopOnly} ${recoveryPage} FOR UPDATE OF p SKIP LOCKED
+           ), claimed AS (
+             UPDATE participants p SET notified_at = r.at FROM pending r
+              WHERE (p.tenant_id, p.session_id, p.principal_id) = (r.tenant_id, r.session_id, r.principal_id)
+             RETURNING r.session_id AS id, r.thread_ref, r.principal_id, r.title, r.seq, r.text
+           ) SELECT * FROM claimed ${live ? "" : "ORDER BY id, principal_id"}`,
+          live
+            ? [target, audience, tenant.id]
+            : [
+                target.exceptThreadRefs,
+                audience,
+                tenant.id,
+                target.limit,
+                target.after?.sessionId,
+                target.after?.principalId,
+              ],
+        );
+        const claims = rows.map((r) => ({
+          sessionId: r.id as string,
+          threadRef: r.thread_ref as string,
+          seq: String(r.seq),
+          principalId: r.principal_id as string,
+          title: (r.title as string | null) ?? null,
+          text: (r.text as string | null) ?? "",
+        }));
+        if (claims.length && typeof enqueuePush === "function") await enqueuePush(client, claims);
+        return claims;
+      });
     },
   };
 }
