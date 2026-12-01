@@ -1,15 +1,10 @@
+import { authBrokerMount, classifyWebPath } from "../../plugins/chassis/src/web-pages.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Readable } from "node:stream";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  authBrokerMount,
-  classifyWebPath,
-  WEB_PAGE_ROOTS,
-  webPathSegments,
-} from "../../plugins/chassis/src/web-pages.ts";
 import { analyticsHookConfig } from "../../plugins/chassis/src/analytics-config.ts";
 import { browserErrorConfig } from "../../plugins/chassis/src/browser-error-config.ts";
 import { injectBranding, type OrgBranding } from "../../plugins/chassis/src/branding.ts";
@@ -193,23 +188,14 @@ export function createWebShell(
       const release = await releases.live();
       const template = await releases.document("sw.js", release);
       const headers = security({ "content-type": CONTENT_TYPES[".js"]!, "cache-control": "no-cache" });
-      sendBuffered(
-        res,
-        200,
-        headers,
-        template
-          .replace('"__QM_RELEASE__"', () => JSON.stringify(release))
-          .replace('"__QM_CLASSIFY_PATH__"', () => `(() => { ${webPathSegments}; return ${classifyWebPath} })()`)
-          .replace('["__QM_PAGE_ROOTS__"]', () => JSON.stringify(WEB_PAGE_ROOTS))
-          .replace('["__QM_BROKER_PATHS__"]', () => JSON.stringify(brokerPaths)),
-      );
+      sendBuffered(res, 200, headers, `self.qmShell = ${JSON.stringify({ release, brokerPaths })};\n${template}`);
     } catch (error) {
       unavailable(res, "sw.js", error);
     }
   }
 
   async function serveStatic(res: ServerResponse, urlPath: string): Promise<void> {
-    const path = classifyWebPath(urlPath, WEB_PAGE_ROOTS, brokerPaths);
+    const path = classifyWebPath(urlPath, brokerPaths);
     if (path === 200) return document(res, csp);
     if (path === 400) return json(res, 400, { error: "bad_request" });
     if (path === 403) return json(res, 403, { error: "forbidden" });

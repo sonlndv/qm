@@ -2,6 +2,8 @@ import "./support/auto-fake-sprites.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { createServer as createHttpServer, request } from "node:http";
+import { buildSync } from "esbuild";
+import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { runInNewContext } from "node:vm";
@@ -42,7 +44,11 @@ const release = releaseFiles({
     "/",
   ),
   "shared.html": '<html><body><script id="shared-transcript" type="application/json">\n null\n</script></body></html>',
-  "sw.js": readFileSync(new URL("../plugins/web-ui/public/sw.js", import.meta.url)),
+  "sw.js": buildSync({
+    entryPoints: [fileURLToPath(new URL("../plugins/web-ui/src/sw.js", import.meta.url))],
+    bundle: true,
+    write: false,
+  }).outputFiles[0]!.text,
   "assets/app-Aa1.js": asset,
   "assets/app-Aa1.js.gz": gzipSync(Buffer.from(asset)),
 });

@@ -1,10 +1,8 @@
-const release = "__QM_RELEASE__";
+import { classifyWebPath } from "../../chassis/src/web-pages.ts";
+
+const { release, brokerPaths } = self.qmShell;
 const cachePrefix = "qm-shell-";
 const cacheName = cachePrefix + release;
-const classifyWebPath = "__QM_CLASSIFY_PATH__";
-const pageRoots = ["__QM_PAGE_ROOTS__"];
-const brokerPaths = ["__QM_BROKER_PATHS__"];
-const startupAssets = ["__QM_ASSETS__"];
 
 async function installShell() {
   const cache = await caches.open(cacheName);
@@ -15,7 +13,7 @@ async function installShell() {
       `Unable to cache the shell for release ${release} (x-qm-release ${observed ?? "missing"}, HTTP ${shell.status})`,
     );
   }
-  await cache.addAll(startupAssets.map((url) => new Request(url, { redirect: "error" })));
+  await cache.addAll(self.qmAssets.map((url) => new Request(url, { redirect: "error" })));
   await cache.put("/", shell);
 }
 
@@ -48,7 +46,7 @@ async function asset(request) {
 }
 
 function appPage({ origin, pathname }) {
-  return origin === self.location.origin && classifyWebPath(pathname, pageRoots, brokerPaths) === 200;
+  return origin === self.location.origin && classifyWebPath(pathname, brokerPaths) === 200;
 }
 
 self.addEventListener("fetch", (event) => {

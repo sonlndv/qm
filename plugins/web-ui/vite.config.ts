@@ -65,7 +65,7 @@ function precacheShellAssets(): Plugin {
         for (const dependency of chunk.imports ?? []) chunks.add(dependency);
       }
       const worker = join(dir!, "sw.js");
-      writeFileSync(worker, readFileSync(worker, "utf8").replace('["__QM_ASSETS__"]', JSON.stringify([...assets])));
+      writeFileSync(worker, `self.qmAssets = ${JSON.stringify([...assets])};\n${readFileSync(worker, "utf8")}`);
     },
   };
 }
@@ -82,6 +82,7 @@ function emojiTablePlugin(): Plugin {
 
 export default defineConfig({
   plugins: [emojiTablePlugin(), precacheShellAssets(), precompressStaticAssets()],
+  worker: { rollupOptions: { output: { entryFileNames: "[name].js" } } },
   resolve: {
     alias: [
       { find: /^katex$/, replacement: here("src/lazy-katex.ts") },
