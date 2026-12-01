@@ -65,8 +65,7 @@ self.addEventListener("push", (event) => {
 });
 
 async function openReply(sessionId) {
-  const url = new URL("/", self.location.origin);
-  if (sessionId) url.searchParams.set("session", sessionId);
+  const url = new URL(sessionId ? `/s/${encodeURIComponent(sessionId)}` : "/", self.location.origin);
   const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
   const client = windows.find((win) => win.frameType !== "nested" && appPage(new URL(win.url)));
   if (client) {

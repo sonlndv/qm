@@ -149,6 +149,20 @@ test("each live release serves distinct worker bytes that browsers revalidate", 
   assert.notDeepEqual(initial.body, updated.body);
 });
 
+test("clicking a reply opens the canonical session URL", async (t) => {
+  const openWindow = t.mock.fn();
+  const clients = { matchAll: async () => [], openWindow };
+  const self = Object.assign(new EventTarget(), { location: new URL(frontBase), clients });
+  runInNewContext((await raw("/sw.js")).body.toString(), { self, URL });
+  const handled = Promise.withResolvers<void>();
+  self.dispatchEvent(Object.assign(new Event("notificationclick"), {
+    notification: { tag: "a/b?", close() {} },
+    waitUntil: handled.resolve,
+  }));
+  await handled.promise;
+  assert.deepEqual(openWindow.mock.calls.map(({ arguments: [url] }) => url), [frontBase + "/s/a%2Fb%3F"]);
+});
+
 async function offlineWorker(match: () => Promise<string>, networkError: Error) {
   const listeners = new EventTarget();
   runInNewContext((await raw("/sw.js")).body.toString(), {
