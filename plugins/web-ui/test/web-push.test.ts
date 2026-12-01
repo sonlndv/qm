@@ -52,4 +52,12 @@ test("A retired subscription offers Turn on in Settings and the banner can retry
   failRegistration = false;
   await retry();
   assert.equal(document.querySelector(".top-banner"), null);
+  t.mock.method(subscription, "unsubscribe", async () => false);
+  const requests = t.mock.method(globalThis, "fetch");
+  await push.stopPushOnSignOut();
+  assert.equal(requests.mock.callCount(), 1);
+  const [path, init] = requests.mock.calls[0]!.arguments;
+  assert.ok(String(path).endsWith("/api/push/subscription"));
+  assert.equal(init?.method, "DELETE");
+  assert.deepEqual(JSON.parse(String(init?.body)), { endpoint: subscription.endpoint });
 });

@@ -19,14 +19,20 @@ async function unsubscribe(subscription: PushSubscription): Promise<void> {
   subscribed = false;
 }
 
+function removeSubscription({ endpoint }: PushSubscription) {
+  return api(subscriptionPath, { method: "DELETE", body: JSON.stringify({ endpoint }) });
+}
+
 export async function stopPushOnSignOut(): Promise<void> {
   if (!browserPush()) return;
   session++;
   try {
     const subscription = await currentSubscription();
     if (!subscription) return;
-    await unsubscribe(subscription);
-    await api(subscriptionPath, { method: "DELETE", body: JSON.stringify({ endpoint: subscription.endpoint }) });
+    const removals = await Promise.allSettled([removeSubscription(subscription), unsubscribe(subscription)]);
+    for (const removal of removals) {
+      if (removal.status === "rejected") reportHandledError("sign out of web push", removal.reason);
+    }
   } catch (error) {
     reportHandledError("sign out of web push", error);
   }
@@ -84,7 +90,7 @@ export async function subscribeToPush(): Promise<void> {
 export async function unsubscribeFromPush(): Promise<void> {
   const subscription = await currentSubscription();
   if (subscription) {
-    await api(subscriptionPath, { method: "DELETE", body: JSON.stringify({ endpoint: subscription.endpoint }) });
+    await removeSubscription(subscription);
     await unsubscribe(subscription);
   }
   subscribed = false;
