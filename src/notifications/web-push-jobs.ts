@@ -12,7 +12,6 @@ import { reportFailure } from "../util/errors.ts";
 
 const QUEUE = "web-reply-push";
 const PUSH_TTL_SECONDS = 28 * 24 * 60 * 60;
-const MAX_PG_RETENTION_SECONDS = 2_147_483_647;
 
 interface PushJob {
   tenantId: string;
@@ -117,7 +116,7 @@ export function createWebPushJobs(
     enqueue,
     async open() {
       await boss.createQueue(QUEUE, { policy: "singleton" });
-      await boss.updateQueue(QUEUE, { retryLimit: 0, retentionSeconds: MAX_PG_RETENTION_SECONDS });
+      await boss.updateQueue(QUEUE, { retryLimit: 0, retentionSeconds: PUSH_TTL_SECONDS });
       await boss.start();
     },
     async work(featureFlags: FeatureFlagStore) {
