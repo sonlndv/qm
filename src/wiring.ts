@@ -495,6 +495,7 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   blobTransfer: BlobTransferStore;
   fileUploads?: DirectFileUploads;
   webPush?: ReturnType<typeof createWebPush>;
+  openWebPush(): Promise<void>;
   featureFlags: FeatureFlagStore;
   decisions: DecisionStore;
   replayDedupe: ReplayDedupe;
@@ -2495,15 +2496,13 @@ export function buildApp(
       if (root) await settle(root);
     })().catch(swallowAs("session-state: terminal emit", undefined));
   });
-  const pushSubject = URL.parse(config.publicWebUrl ?? "");
-  const webPush =
-    pushSubject?.protocol === "https:" && pushSubject.hostname !== "localhost"
-      ? createWebPush(pgArtifactMap.pool, deriveConnectorKey(config.connectorSecretKey, "web-push"), pushSubject.href)
-      : undefined;
+  let webPush: Core["webPush"];
   const replyNotices = watchReplyNotices({
     bus: sessionStateBus,
     sessions,
-    enqueuePush: webPush?.enqueue,
+    get enqueuePush() {
+      return webPush?.enqueue;
+    },
     notifiable: () => enabledPeople(featureFlags, "web_notifications"),
   });
   let lastSignalPrune = 0;
@@ -3196,7 +3195,25 @@ export function buildApp(
     sandboxResources,
     blobTransfer,
     fileUploads,
-    webPush,
+    get webPush() {
+      return webPush;
+    },
+    async openWebPush() {
+      const url = URL.parse(config.publicWebUrl ?? "");
+      if (url?.protocol !== "https:" || url.hostname === "localhost") return;
+      const push = createWebPush(
+        pgArtifactMap.pool,
+        deriveConnectorKey(config.connectorSecretKey!, "web-push"),
+        url.href,
+      );
+      try {
+        await push.open();
+        webPush = push;
+      } catch (error) {
+        reportFailure("web push: open queue", error);
+        await push.close().catch(reportFailureAs("web push: close failed queue", undefined));
+      }
+    },
     featureFlags,
     decisions,
     replayDedupe,
