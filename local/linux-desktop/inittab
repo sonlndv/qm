@@ -1,0 +1,11 @@
+::sysinit:/bin/mount -o remount,rw,sync /
+::sysinit:/bin/hostname linux-desktop
+::sysinit:/sbin/ip link set lo up
+::sysinit:/bin/mkdir -p /run/udev /run/dbus
+::sysinit:/sbin/modprobe -a evdev psmouse uhci_hcd usbhid hid_generic
+::sysinit:/sbin/udevd --daemon
+::sysinit:/sbin/udevadm trigger --action=add
+::sysinit:/bin/udevadm settle
+::sysinit:/usr/bin/dbus-daemon --system
+tty1::respawn:/usr/bin/startx /bin/sh /root/.xinitrc -- vt1 -nolisten tcp
+::shutdown:/bin/umount -a -r

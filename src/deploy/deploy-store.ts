@@ -157,6 +157,7 @@ export interface DeployStore {
   addVersionFromCommit(id: string, commit: string): Promise<AppVersion | null>;
   get(id: string): Promise<PublishedApp | null>;
   getByName(name: string): Promise<PublishedApp | null>;
+  inOwnerScope(ownerScopeId: ScopeId): Promise<PublishedApp[]>;
   list(): Promise<PublishedApp[]>;
   claimTenants(): Promise<ClaimedRow[]>;
   setCurrentVersion(id: string, version: number): Promise<void>;
@@ -377,6 +378,12 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
         ? await access.findByName(name)
         : ((await backingMap.all()).find((x) => x.name === name) ?? null);
       return d ? withAccess(d, await access.readOne(d.id)) : null;
+    },
+    async inOwnerScope(ownerScopeId) {
+      const rows = await backing.pg.q("SELECT json FROM deployments WHERE json->>'ownerScopeId' = $1 ORDER BY id", [
+        ownerScopeId,
+      ]);
+      return rows.map((row) => row.json as PublishedApp);
     },
     async findSeeded(createdBy, seed) {
       const mine = await backingMap.select({ where: { field: "createdBy", anyOfFold: [createdBy] } });

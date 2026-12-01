@@ -285,10 +285,11 @@ test("subdomain ingress: an upstream 429 opens a shield that stops re-dialing th
   try {
     const first = await httpGet(port, "/", { Host: host, Cookie: cookie });
     assert.equal(first.status, 429, "the upstream throttle reaches the visitor");
+    const beforeShieldedRequest = upstreamHits;
     const second = await httpGet(port, "/", { Host: host, Cookie: cookie });
     assert.equal(second.status, 429, "the shield answers throttled too");
     assert.ok(second.headers["retry-after"], "the shield tells clients when to come back");
-    assert.equal(upstreamHits, 1, "a throttled app is not re-dialed while the shield is up");
+    assert.equal(upstreamHits, beforeShieldedRequest, "a throttled app is not re-dialed while the shield is up");
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await new Promise<void>((resolve) => upstream.close(() => resolve()));

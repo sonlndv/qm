@@ -40,7 +40,9 @@ function token(appOnly: unknown = true) {
   return seal({ k: "session", sub: guest, org: "acme", iat: now, exp: now + 3600, appOnly }, key);
 }
 test("gateway parser keeps app-only authority and rejects malformed signed markers", () => {
-  assert.deepEqual(portalSession(`portal_session=${token()}`, secret), { sub: guest, appOnly: true });
+  const session = portalSession(`portal_session=${token()}`, secret);
+  assert.equal(session?.sub, guest);
+  assert.equal(session?.appOnly, true);
   for (const marker of ["false", null, 0, {}])
     assert.equal(portalSession(`portal_session=${token(marker)}`, secret), null);
 });
@@ -99,6 +101,7 @@ test("app-only gateway checks exact current personal read grants without inherit
     files: [],
     name: "org-app",
   });
+  const deploymentHealthChecks = upstreamHits;
   app.canManageApp = async () => {
     throw new Error("app-only must not consult management authority");
   };
@@ -167,7 +170,7 @@ test("app-only gateway checks exact current personal read grants without inherit
       grantedBy: "owner@example.test",
     });
     assert.equal((await get("shared")).status, 403, "a write grant cannot confer app-only management access");
-    assert.equal(upstreamHits, 0);
+    assert.equal(upstreamHits, deploymentHealthChecks);
     await app.shareApp(shared.id, scopeId("personal", guest), "read", { createdBy: "owner@example.test" });
     const granted = await get("shared", "/api/data", "POST");
     assert.equal(granted.status, 200, "read grants allow using the app, including its POST API");

@@ -51,6 +51,7 @@ import {
 } from "./routes/route.ts";
 import { apiRoutes, rawRoutes } from "./routes/index.ts";
 import { proxyAppSubdomain } from "./routes/apps.ts";
+import { desktopControlRoute } from "./routes/linux-desktop.ts";
 import { CAPABILITY_HEADER } from "./contract.ts";
 import { carriesPersonAuthority } from "./artifact-share.ts";
 import { canonicalPerson, samePerson } from "../directory/person.ts";
@@ -606,9 +607,28 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
     const res = isWebSocketUpgrade(req) ? responseOnSocket(req, socket) : null;
     if (!res) return void socket.destroy();
     const base: BaseCtx = { ...baseCtx(req, res, wiring, rawUrl(req)), upgrade: { socket, head } };
+    const alias =
+      !appHostRequest(req, deps) && canonicalPath(req, base.pathname) && apiAlias(base.method, base.pathname);
+    const control = alias ? findRoute([desktopControlRoute], base.method, alias) : null;
     await withRequestContext("core", req, res, () =>
-      inRequestTenant(req, res, base, null, async () => {
+      inRequestTenant(req, res, base, control, async () => {
         if (await proxyAppSubdomain(base)) return nameRequest(base.method, "/deployment-proxy/websocket");
+        if (control && alias) {
+          const g = await gate(
+            req,
+            res,
+            wiring,
+            base.method,
+            alias,
+            base.url,
+            "",
+            control.route,
+            control.params,
+            base.tenant,
+          );
+          if (g) await run<ApiCtx>(control.route, control.params, { ...base, ...g });
+          return;
+        }
         sendJson(res, 404, { error: "not_found" });
       }),
     );

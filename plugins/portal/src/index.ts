@@ -675,7 +675,7 @@ function renewSessionCookie(req: IncomingMessage, res: ServerResponse): SessionC
 
 export interface CoreHandoff {
   serves(method: string, pathname: string): boolean;
-  handle(req: IncomingMessage, res: ServerResponse): void;
+  handle(req: IncomingMessage, res: ServerResponse, upgradeHead?: Buffer): void;
   shell(req: IncomingMessage, res: ServerResponse): Promise<void>;
 }
 
@@ -710,12 +710,12 @@ server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
   const label = appsDomainLabel(req.headers.host, APPS_DOMAIN, PUBLIC_URL);
   if (label !== null && isDnsLabel(label) && isWebSocketUpgrade(req))
     return relayUpgradeToAppHost(req, res, { socket, head }, CORE, clientIpOf(req));
-  void withRequestContext("portal", req, res, () => handle(req, res)).catch((error: unknown) =>
+  void withRequestContext("portal", req, res, () => handle(req, res, head)).catch((error: unknown) =>
     failUpgrade(socket, "portal-websocket", error),
   );
 });
 
-async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+async function handle(req: IncomingMessage, res: ServerResponse, upgradeHead?: Buffer): Promise<void> {
   const method = req.method ?? "GET";
   const rawTarget = req.url ?? "/";
   const url = URL.parse(rawTarget, "http://portal.local");
@@ -1093,7 +1093,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       `portal_session=${encodeURIComponent(seal(handedOver, sessionKey))}`,
     ].join("; ");
   }
-  if (core?.serves(method, pathname)) return core.handle(withoutInternalHeaders(req), res);
+  if (core?.serves(method, pathname)) return core.handle(withoutInternalHeaders(req), res, upgradeHead);
   return core ? core.shell(withoutInternalHeaders(req), res) : json(res, 404, { error: "not_found" });
 }
 
