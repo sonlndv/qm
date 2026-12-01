@@ -2,6 +2,7 @@ import "./support/auto-fake-sprites.ts";
 import { spawnSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { randomBytes, randomUUID, createECDH } from "node:crypto";
+import { DELIVERY_MAX_AGE_MS } from "../src/delivery/delivery-store.ts";
 import { createPgPool } from "../src/persistence/pg-pool.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import { watchReplyNotices } from "../src/notifications/reply-notifications.ts";
@@ -194,7 +195,7 @@ test("a replacement worker delivers after a crash and retires expired subscripti
   const worker = createWebPush(pool, key, "https://qm.test", async (url, request) => {
     assert.equal(new Headers(request?.headers).get("content-encoding"), "aes128gcm");
     const ttl = Number(new Headers(request?.headers).get("ttl"));
-    assert.ok(ttl > 0 && ttl <= 28 * 24 * 60 * 60);
+    assert.ok(ttl > 0 && ttl <= DELIVERY_MAX_AGE_MS / 1000);
     assert.ok(request?.body instanceof Uint8Array && request.body.byteLength <= 4096);
     calls.push(String(url));
     if (calls.length === 1) return new Response(null, { status: 503, headers: { "retry-after": "120" } });
@@ -371,16 +372,10 @@ test("a replacement worker delivers after a crash and retires expired subscripti
     await push.save(testTenant, person, { endpoint, keys });
     await reply();
     await claim();
-    await settle(async () => (await pending()).some((job) => job.startAfter.getTime() > Date.now()));
-    const [last] = await pending();
-    assert.ok(last && last.startAfter.getTime() === last.data.deadline);
-    await pauseTenant();
-    const clock = Date.now.bind(Date);
-    t.mock.method(Date, "now", () => clock() + 29 * 86_400_000);
-    await boss.update(queue, undefined, { id: last.id, startAfter: new Date() });
     const expired = () => errors.mock.calls.some((c) => String(c.arguments[0]).includes("push expired undelivered"));
     await settle(async () => expired());
-    assert.ok(errors.mock.calls.some((c) => String(c.arguments[0]).includes(`tenant=${testTenant.id} paused=true`)));
+    assert.ok(expired());
+    assert.deepEqual(await pending(), []);
     assert.equal(calls.length, 8);
   } finally {
     await Promise.all([push.close(), worker.close(), boss.stop()]);

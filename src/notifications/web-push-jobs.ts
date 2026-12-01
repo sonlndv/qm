@@ -1,4 +1,5 @@
 import type { Job } from "pg-boss";
+import { DELIVERY_MAX_AGE_MS } from "../delivery/delivery-store.ts";
 import type { FeatureFlagStore } from "../feature-flags.ts";
 import { foldPrincipalId } from "../directory/person-refs.ts";
 import { poolBoss } from "../cron/job-queue.ts";
@@ -11,7 +12,7 @@ import { webNotificationsOn } from "./reply-notifications.ts";
 import { reportFailure, reportFailureAs } from "../util/errors.ts";
 
 const QUEUE = "web-reply-push";
-const PUSH_TTL_SECONDS = 28 * 24 * 60 * 60;
+const PUSH_TTL_SECONDS = DELIVERY_MAX_AGE_MS / 1000;
 const RETRY_DELAY_SECONDS = 60;
 
 interface PushJob {
@@ -48,7 +49,7 @@ export function createWebPushJobs(
   const boss = poolBoss(() => pool, { migrate: false, schedule: false });
   boss.on("error", (error) => reportFailure("web push queue", error));
   const enqueue: EnqueueReplyPush = async (client, claims) => {
-    const deadline = Date.now() + PUSH_TTL_SECONDS * 1000;
+    const deadline = Date.now() + DELIVERY_MAX_AGE_MS;
     const { rows } = await client.query<Omit<PushJob, "deadline">>(
       `SELECT s.tenant_id AS "tenantId", s.id AS "subscriptionId", c.person, c."sessionId", c.seq
          FROM jsonb_to_recordset($1) AS c("sessionId" text, seq bigint, person text, folded text)
@@ -93,14 +94,13 @@ export function createWebPushJobs(
     if (!row || !(await webNotificationsOn({ featureFlags }, person))) return;
     const { deadline } = job.data;
     const remainingMs = deadline - Date.now();
-    if (remainingMs <= 0) {
+    const expired = (error: Error) =>
       reportFailure(
         "notifications: push expired undelivered",
-        new Error("Notice deadline reached"),
+        error,
         `tenant=${tenant.id} paused=${!row.serving} session=${sessionId} seq=${seq} subscription=${subscriptionId}`,
       );
-      return;
-    }
+    if (remainingMs <= 0) return expired(new Error("Notice deadline reached"));
     const outcome: PushOutcome = row.serving
       ? await send(tenant, sessionId, row, job.signal, Math.floor(remainingMs / 1000))
       : { status: "retry", error: new Error(`Tenant ${tenant.id} is not serving`) };
@@ -110,15 +110,16 @@ export function createWebPushJobs(
         [tenant.id, subscriptionId, foldPrincipalId(person), row.p256dh, row.auth],
       );
     if (outcome.status === "failed" || outcome.status === "retry") {
+      const retryAt = outcome.status === "retry" && outcome.afterMs !== undefined ? Date.now() + outcome.afterMs : undefined;
+      if (retryAt !== undefined && retryAt >= deadline) return expired(outcome.error);
       if (row.serving) reportFailure("notifications: push delivery", outcome.error);
       if (outcome.status === "failed") return;
-      if (outcome.afterMs === undefined) throw outcome.error;
-      const startAfter = new Date(Math.min(Date.now() + outcome.afterMs, deadline));
+      if (retryAt === undefined) throw outcome.error;
       await db.transaction(async (client) => {
         const connection = { db: { executeSql: client.query.bind(client) } };
         const completed = await boss.complete(QUEUE, job.id, null, connection);
         if ("affected" in completed && completed.affected === 1)
-          await boss.sendAfter(QUEUE, job.data, { ...pushOptions(job.data), ...connection }, startAfter);
+          await boss.sendAfter(QUEUE, job.data, { ...pushOptions(job.data), ...connection }, new Date(retryAt));
       });
     }
   };
