@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { type Core } from "../src/wiring.ts";
 import { buildApp } from "./support/build-app.ts";
 import { createControlService, type ControlService } from "../src/api/control-service.ts";
-import { scopeId, type ScopeId, personalScope } from "../src/types.ts";
+import { scopeId, type ScopeId, personalScope, type TurnOrigin } from "../src/types.ts";
 import { CAPABILITY_TTL_MS, type CapabilityClaims } from "../src/auth/capability-token.ts";
 import { testConfig } from "./support/test-config.ts";
 import { testTenant } from "./support/test-tenant.ts";
@@ -830,12 +830,20 @@ test("a note from the cron's own fire is anonymous and stamped with that fire's 
   );
 });
 
-test("a run its own cron fired can leave a note but can't change that cron; the owner's chat still can", async () => {
-  const { control } = setup();
+test("a run its own cron fired can leave a note but can't change that cron; a person's turn in that thread and the owner's chat still can", async () => {
+  const { built, control } = setup();
   const created = await control.createCron({ schedule: { everyMs: 3_600_000 }, action: "check the law" }, claims("U1"));
   assert.ok(created.ok);
   const id = created.cron.id;
-  const fire = claims("U1", scopeId("personal", "U1"), { threadRef: `cron:${id}:fire:abc123`, personAuthority: true });
+  const threadRef = `cron:${id}:fire:abc123`;
+  const turnIn = async (surface: string, origin: TurnOrigin) => {
+    const actor = { id: "U1", type: "internal" as const };
+    const conversation = { kind: "dm" as const, threadRef, audience: [actor] };
+    const request = { surface, origin, actor, conversation, text: "go" };
+    const { run } = await built.runs.enqueue({ sessionId: threadRef, request, maxAttempts: 1 });
+    return claims("U1", scopeId("personal", "U1"), { threadRef, personAuthority: true, runId: run.id });
+  };
+  const fire = await turnIn("cron", { kind: "automation" });
   const tries = [
     control.patchCron(id, { action: "the agent's own words" }, fire),
     control.setCronEnabled(id, false, fire),
@@ -847,6 +855,12 @@ test("a run its own cron fired can leave a note but can't change that cron; the 
     Array(4).fill("forbidden"),
   );
   assert.ok((await control.noteCron(id, "nothing new", fire)).ok);
+  const fromThread = await control.patchCron(
+    id,
+    { action: "check the law daily" },
+    await turnIn("web", { kind: "human" }),
+  );
+  assert.equal(fromThread.ok ? fromThread.cron.action : fromThread.code, "check the law daily");
   const fromChat = await control.patchCron(id, { action: "check the law weekly" }, claims("U1"));
   assert.equal(fromChat.ok ? fromChat.cron.action : fromChat.code, "check the law weekly");
 });

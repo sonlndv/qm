@@ -355,16 +355,21 @@ function conversationSessionRef(
   return background || capability.scopeId !== cronScopeId ? undefined : capability.threadRef;
 }
 
+async function isCronsOwnFire(app: App, cronId: string, capability: CapabilityClaims): Promise<boolean> {
+  if (cronIdOf(capability.threadRef) !== cronId) return false;
+  return !capability.runId || !(await app.personStartedRun(capability.runId));
+}
+
 async function cronChangeRefusal(
   app: App,
   cron: Cron,
   capability: CapabilityClaims,
 ): Promise<ControlErr<"forbidden"> | null> {
-  if (cronIdOf(capability.threadRef) === cron.id)
+  if (await isCronsOwnFire(app, cron.id, capability))
     return {
       ok: false,
       code: "forbidden",
-      message: `this run was started by cron ${cron.id}, so it can't change that cron's task, title, schedule, model, destination or on/off state — leave what the next fire should know with the cron note action, and tell the owner what to change so they can edit it from their own chat`,
+      message: `this run was started by cron ${cron.id}, so it can't change that cron's task, title, schedule, model, destination or on/off state — leave what the next fire should know with the cron note action, and tell the owner what to change so they can make the change themselves`,
     };
   return (await administersCron(app, cron, capability))
     ? null
@@ -728,7 +733,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
           message: `cron ${id}'s fires don't read shift-change notes (it is loop-backed, one-shot, or runs a raw !run/!scratch task) — publish durable handoff state to this conversation's Files with the upload helper listed in GET /v1/apis and verify success. Keep the published file ID in the consuming workflow for GET /v1/files/:id/content; these fires cannot recover it from a note. If publication is unavailable, report it and retain needed local state on a scoped computer.`,
         };
       }
-      const ownFire = capability.threadRef?.startsWith(`cron:${id}:fire:`) === true;
+      const ownFire = await isCronsOwnFire(app, id, capability);
       const fireEntry = ownFire ? await app.latestCronFireForThread(id, capability.threadRef!) : undefined;
       const outcome = await app.setCronFireNote(
         id,

@@ -318,6 +318,7 @@ export interface App {
   pendingApprovalForThread(threadRef: string, viewer?: string): Promise<TurnResult | null>;
   subscribeRun(runId: string, listener: (event: RunStreamEvent) => void, onResync?: () => void): () => void;
   syncRunStream(runId: string, offset: number, reasoning: Record<string, number>): void;
+  personStartedRun(runId: string): Promise<boolean>;
   getRun(
     runId: string,
     viewer?: string,
