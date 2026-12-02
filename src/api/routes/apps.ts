@@ -17,7 +17,13 @@ import { appView, type App, type DeployInput, type RedeployInput } from "../app.
 import { errMessage, reportFailureAs, swallowAs } from "../../util/errors.ts";
 import { escapeHtml, relayStream } from "../../../plugins/chassis/src/http.ts";
 import { canonicalPayload } from "../../../plugins/chassis/src/source-auth-sign.ts";
-import { frameAncestorsDirective, sendJson, UNTRUSTED_CONTENT_SANDBOX_CSP, verifyOrReject } from "../http.ts";
+import {
+  frameAncestorsDirective,
+  headerValue,
+  sendJson,
+  UNTRUSTED_CONTENT_SANDBOX_CSP,
+  verifyOrReject,
+} from "../http.ts";
 import { mintPortalIdentity, verifyPortalIdentity, PORTAL_IDENTITY_HEADER } from "../../auth/portal-identity.ts";
 import { audit, authorizeAdmin, exportTokenAccepted, isObj, orgScope } from "./shared.ts";
 import { personalScope, scopeId, type Permission, parseScopeId } from "../../types.ts";
@@ -515,6 +521,10 @@ function sendWarmingPage(res: BaseCtx["res"]): void {
   res.end(WARMING_PAGE_HTML);
 }
 
+function viewerIdentity(secret: string, appId: string, viewer: string): Promise<string> {
+  return mintPortalIdentity({ p: viewer, exp: Date.now() + 60_000 }, viewerIdentityKey(secret, appId));
+}
+
 async function proxyReach(
   ctx: BaseCtx,
   reach: Awaited<ReturnType<App["reachApp"]>>,
@@ -547,12 +557,7 @@ async function proxyReach(
     ...reach.endpoint.proxyHeaders,
   };
 
-  if (viewer && ctx.secret) {
-    headers[PORTAL_IDENTITY_HEADER] = await mintPortalIdentity(
-      { p: viewer, exp: Date.now() + 60_000 },
-      viewerIdentityKey(ctx.secret, reach.id),
-    );
-  }
+  if (viewer && ctx.secret) headers[PORTAL_IDENTITY_HEADER] = await viewerIdentity(ctx.secret, reach.id, viewer);
   if (ctx.upgrade) {
     const target = {
       tls: reach.endpoint.tls === true,
@@ -636,6 +641,19 @@ interface AppFetchResult {
   truncated: boolean;
 }
 
+interface AppFetchCall {
+  identity?: string;
+  body?: { contentType: string; bytes: Buffer };
+}
+
+function appFetchHeaders({ identity, body }: AppFetchCall): Record<string, string> {
+  return {
+    "accept-encoding": "identity",
+    ...(identity ? { [PORTAL_IDENTITY_HEADER]: identity } : {}),
+    ...(body ? { "content-type": body.contentType, "content-length": String(body.bytes.length) } : {}),
+  };
+}
+
 function boundedResponseBody(
   stream: NodeJS.ReadableStream & { destroy(error?: Error): void },
   maxBytes: number,
@@ -676,6 +694,7 @@ function boundedResponseBody(
 function appFetchHttp1(
   endpoint: Awaited<ReturnType<App["reachApp"]>> & { status: "ok" },
   path: string,
+  call: AppFetchCall,
   maxBytes: number,
   deadline: number,
 ): Promise<AppFetchResult> {
@@ -687,8 +706,8 @@ function appFetchHttp1(
         hostname: host,
         port,
         path,
-        method: "GET",
-        headers: { ...proxyHeaders, "accept-encoding": "identity" },
+        method: call.body ? "POST" : "GET",
+        headers: { ...proxyHeaders, ...appFetchHeaders(call) },
         ...appProxyAgent(endpoint.endpoint.socksProxyPort),
       },
       async (response) => {
@@ -707,13 +726,14 @@ function appFetchHttp1(
       clearTimeout(timeout);
       reject(error);
     });
-    request.end();
+    request.end(call.body?.bytes);
   });
 }
 
 function appFetchHttp2(
   endpoint: Awaited<ReturnType<App["reachApp"]>> & { status: "ok" },
   path: string,
+  call: AppFetchCall,
   maxBytes: number,
   deadline: number,
 ): Promise<AppFetchResult> {
@@ -722,10 +742,10 @@ function appFetchHttp2(
     const origin = `${tls ? "https" : "http"}://${host}:${port}`;
     const connection = appHttp2Session(origin);
     const stream = connection.session.request({
-      ":method": "GET",
+      ":method": call.body ? "POST" : "GET",
       ":path": path,
       ":authority": tls ? host : `${host}:${port}`,
-      "accept-encoding": "identity",
+      ...appFetchHeaders(call),
       ...proxyHeaders,
     });
     connection.activeStreams++;
@@ -737,7 +757,7 @@ function appFetchHttp2(
       .then((collected) => resolve({ status: Number(headers[":status"] ?? 502), headers, ...collected }))
       .catch(reject);
     stream.once("close", () => releaseAppHttp2Stream(origin, connection));
-    stream.end();
+    stream.end(call.body?.bytes);
   });
 }
 
@@ -786,20 +806,23 @@ function redirectPath(
 async function fetchAppResponse(
   endpoint: Awaited<ReturnType<App["reachApp"]>> & { status: "ok" },
   initialPath: string,
+  initialCall: AppFetchCall,
   maxBytes: number,
 ): Promise<AppFetchResult> {
   let path = initialPath;
+  let call = initialCall;
   const deadline = Date.now() + AGENT_FETCH_TIMEOUT_MS;
   for (let redirects = 0; ; redirects++) {
     const response =
       endpoint.endpoint.httpVersion === "2"
-        ? await appFetchHttp2(endpoint, path, maxBytes, deadline)
-        : await appFetchHttp1(endpoint, path, maxBytes, deadline);
+        ? await appFetchHttp2(endpoint, path, call, maxBytes, deadline)
+        : await appFetchHttp1(endpoint, path, call, maxBytes, deadline);
     if (![301, 302, 303, 307, 308].includes(response.status)) return response;
     if (redirects >= AGENT_FETCH_MAX_REDIRECTS) throw new Error("too many redirects");
     const next = redirectPath(endpoint, response.headers.location, path);
     if (!next) throw new Error("redirect leaves app");
     path = next;
+    if (response.status !== 307 && response.status !== 308) call = { identity: call.identity };
   }
 }
 
@@ -1389,7 +1412,7 @@ async function appLogs(ctx: ApiCtx): Promise<void> {
 }
 
 async function fetchApp(ctx: ApiCtx): Promise<void> {
-  const { res, app, params, capability, actor, url } = ctx;
+  const { req, res, app, params, capability, actor, url, method, rawBody, secret } = ctx;
   const viewer = capability?.actorId ?? actor?.p;
   if (!viewer) return sendJson(res, 401, { error: "capability_required" });
   const path = normalizedAppFetchPath(url.searchParams.get("path"));
@@ -1404,8 +1427,18 @@ async function fetchApp(ctx: ApiCtx): Promise<void> {
   }
   const reach = await app.reachApp(params.id!, viewer);
   if (reach.status !== "ok") return sendJson(res, 404, { error: "not_found" });
+  const call: AppFetchCall = {
+    identity: secret ? await viewerIdentity(secret, reach.id, viewer) : undefined,
+    body:
+      method === "POST"
+        ? {
+            contentType: headerValue(req, "content-type") ?? "application/json",
+            bytes: Buffer.from(rawBody),
+          }
+        : undefined,
+  };
   try {
-    const response = await fetchAppResponse(reach, path, maxBytes);
+    const response = await fetchAppResponse(reach, path, call, maxBytes);
     const rawContentType = response.headers["content-type"];
     const contentType = typeof rawContentType === "string" ? rawContentType : "application/octet-stream";
     if (textContentType(contentType)) {
@@ -1672,6 +1705,7 @@ export const appRoutes: ReadonlyArray<Route<ApiCtx>> = [
     handle: getApp,
   },
   { method: "GET", path: "/v1/apps/:id/fetch", auth: "either", handle: fetchApp },
+  { method: "POST", path: "/v1/apps/:id/fetch", auth: "either", handle: fetchApp },
   { method: "GET", path: "/v1/apps/:id/logs", auth: "either", handle: appLogs },
   { method: "GET", path: "/v1/apps/:id/git-url", auth: "either", handle: appGitUrl },
   { method: "POST", path: "/v1/apps/:id/rollback", auth: "source", handle: rollbackApp },
