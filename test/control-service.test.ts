@@ -830,6 +830,27 @@ test("a note from the cron's own fire is anonymous and stamped with that fire's 
   );
 });
 
+test("a run its own cron fired can leave a note but can't change that cron; the owner's chat still can", async () => {
+  const { control } = setup();
+  const created = await control.createCron({ schedule: { everyMs: 3_600_000 }, action: "check the law" }, claims("U1"));
+  assert.ok(created.ok);
+  const id = created.cron.id;
+  const fire = claims("U1", scopeId("personal", "U1"), { threadRef: `cron:${id}:fire:abc123`, personAuthority: true });
+  const tries = [
+    control.patchCron(id, { action: "the agent's own words" }, fire),
+    control.setCronEnabled(id, false, fire),
+    control.retargetCron(id, ROOM.key, fire),
+    control.deleteCron(id, fire),
+  ];
+  assert.deepEqual(
+    (await Promise.all(tries)).map((r) => r.ok || r.code),
+    Array(4).fill("forbidden"),
+  );
+  assert.ok((await control.noteCron(id, "nothing new", fire)).ok);
+  const fromChat = await control.patchCron(id, { action: "check the law weekly" }, claims("U1"));
+  assert.equal(fromChat.ok ? fromChat.cron.action : fromChat.code, "check the law weekly");
+});
+
 test("noteCron rejects empty, over-cap (counted in code points), and marker-forging notes, leaving the stored note alone", async () => {
   const { control } = setup();
   const created = await control.createCron({ schedule: { everyMs: 3_600_000 }, action: "poll" }, claims("U1"));
