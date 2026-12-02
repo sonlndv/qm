@@ -40,6 +40,7 @@ import { deliversToOwner, withSharing } from "./app-cron-share.ts";
 import type { App, VisibleCron } from "./app.ts";
 import { ambientTenant, type Tenant } from "../tenants/context.ts";
 import { isOwnScopeBotWork, loadsScopeContext } from "../resolution/context-filter.ts";
+import { cronIdOf } from "../sessions/session-store.ts";
 
 export interface CronCreateRequest {
   runtime?: Cron["runtime"];
@@ -354,6 +355,27 @@ function conversationSessionRef(
   return background || capability.scopeId !== cronScopeId ? undefined : capability.threadRef;
 }
 
+async function isCronsOwnFire(app: App, cronId: string, capability: CapabilityClaims): Promise<boolean> {
+  if (cronIdOf(capability.threadRef) !== cronId) return false;
+  return !capability.runId || !(await app.personStartedRun(capability.runId));
+}
+
+async function cronChangeRefusal(
+  app: App,
+  cron: Cron,
+  capability: CapabilityClaims,
+): Promise<ControlErr<"forbidden"> | null> {
+  if (await isCronsOwnFire(app, cron.id, capability))
+    return {
+      ok: false,
+      code: "forbidden",
+      message: `this run was started by cron ${cron.id}, so it can't change that cron's task, title, schedule, model, destination or on/off state — leave what the next fire should know with the cron note action, and tell the owner what to change so they can make the change themselves`,
+    };
+  return (await administersCron(app, cron, capability))
+    ? null
+    : { ok: false, code: "forbidden", message: "not your cron" };
+}
+
 function cronPatchChanges(before: Cron, patch: CronPatch): boolean {
   return (Object.entries(patch) as Array<[keyof CronPatch, unknown]>).some(
     ([key, value]) => !isDeepStrictEqual(before[key as keyof Cron], value),
@@ -634,8 +656,8 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     async patchCron(id, req, capability) {
       const before = await app.getCron(id);
       if (!before) return { ok: false, code: "not_found", message: `no cron ${id}` };
-      if (!(await administersCron(app, before, capability)))
-        return { ok: false, code: "forbidden", message: "not your cron" };
+      const refusal = await cronChangeRefusal(app, before, capability);
+      if (refusal) return refusal;
       const patch = patchFromCronPatchRequest(before, req, capability);
       if ("ok" in patch) return patch;
       const owner = await ownsCron(app, before, capability.actorId);
@@ -711,7 +733,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
           message: `cron ${id}'s fires don't read shift-change notes (it is loop-backed, one-shot, or runs a raw !run/!scratch task) — publish durable handoff state to this conversation's Files with the upload helper listed in GET /v1/apis and verify success. Keep the published file ID in the consuming workflow for GET /v1/files/:id/content; these fires cannot recover it from a note. If publication is unavailable, report it and retain needed local state on a scoped computer.`,
         };
       }
-      const ownFire = capability.threadRef?.startsWith(`cron:${id}:fire:`) === true;
+      const ownFire = await isCronsOwnFire(app, id, capability);
       const fireEntry = ownFire ? await app.latestCronFireForThread(id, capability.threadRef!) : undefined;
       const outcome = await app.setCronFireNote(
         id,
@@ -730,8 +752,8 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     async deleteCron(id, capability) {
       const cron = await app.getCron(id);
       if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
-      if (!(await administersCron(app, cron, capability)))
-        return { ok: false, code: "forbidden", message: "not your cron" };
+      const refusal = await cronChangeRefusal(app, cron, capability);
+      if (refusal) return refusal;
       await app.deleteCron(id, capability);
       await notifyEdit(cron, capability, ["deleted"]);
       return { ok: true };
@@ -740,8 +762,8 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     async setCronEnabled(id, enabled, capability) {
       const cron = await app.getCron(id);
       if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
-      if (!(await administersCron(app, cron, capability)))
-        return { ok: false, code: "forbidden", message: "not your cron" };
+      const refusal = await cronChangeRefusal(app, cron, capability);
+      if (refusal) return refusal;
       if (cron.enabled === enabled) return { ok: true, cron };
       await app.setCronEnabled(id, enabled);
       await notifyEdit(cron, capability, [`enabled=${enabled}`]);
@@ -777,8 +799,8 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     async retargetCron(id, destinationKey, capability) {
       const cron = await app.getCron(id);
       if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
-      if (!(await administersCron(app, cron, capability)))
-        return { ok: false, code: "forbidden", message: "not your cron" };
+      const refusal = await cronChangeRefusal(app, cron, capability);
+      if (refusal) return refusal;
       const resolved = resolveCapabilityDestination(capability, destinationKey);
       if (!resolved.ok) {
         return {

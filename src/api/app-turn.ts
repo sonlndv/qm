@@ -25,7 +25,13 @@ import {
 } from "../wake/route-incoming.ts";
 import type { OrchestratorInput } from "../core/orchestrator.ts";
 import { replayableRequest } from "../core/orchestrator/turn-helpers.ts";
-import { desktopClientForTurn, isPersonAuthored, isSessionTurn, spokenByPerson } from "../core/turn-origin.ts";
+import {
+  desktopClientForTurn,
+  isPersonAuthored,
+  isSessionTurn,
+  runStarter,
+  spokenByPerson,
+} from "../core/turn-origin.ts";
 import { isTerminal, leaseLapsed } from "../runs/run-store.ts";
 import type { SessionStateEvent } from "../runs/session-state-bus.ts";
 import { turnRuntimePurpose } from "../core/turn-options.ts";
@@ -57,6 +63,7 @@ export function createTurnMethods(
   | "subscribeLedgerEvents"
   | "listSessionApprovals"
   | "pendingApprovalForThread"
+  | "personStartedRun"
   | "getRun"
   | "getRunToolItems"
   | "subscribeRun"
@@ -625,6 +632,11 @@ export function createTurnMethods(
 
     syncRunStream(runId, offset, reasoning) {
       deps.runStreamEvents?.emit({ runId, kind: "sync", offset, reasoning });
+    },
+
+    async personStartedRun(runId) {
+      const run = await deps.runs.get(runId);
+      return run !== null && runStarter(run.request, false) === "person";
     },
 
     async getRun(runId, viewer) {
