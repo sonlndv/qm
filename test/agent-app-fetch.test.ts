@@ -10,6 +10,8 @@ import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { freePort } from "../scripts/dev/lib/proc.ts";
 import { testCore } from "./support/build-app.ts";
+import { verifyPortalIdentity } from "../src/auth/portal-identity.ts";
+import { viewerIdentityKey } from "../src/deploy/access-token.ts";
 
 const SECRET = "agent-app-fetch-secret".repeat(2);
 
@@ -36,6 +38,13 @@ describe("agent app fetch", () => {
       headers: actorId ? { "x-agent-capability": await capFor(actorId) } : {},
     });
 
+  const post = async (path: string, actorId: string, body: string, contentType: string) =>
+    fetch(`${base}${path}`, {
+      method: "POST",
+      body,
+      headers: { "content-type": contentType, "x-agent-capability": await capFor(actorId) },
+    });
+
   before(async () => {
     upstream = createHttpServer((req, res) => {
       if (req.url === "/binary") {
@@ -46,6 +55,19 @@ describe("agent app fetch", () => {
       if (req.url === "/large") {
         res.writeHead(200, { "content-type": "text/plain" });
         res.end("abcdefghij");
+        return;
+      }
+      if (req.url === "/echo") {
+        const chunks: Buffer[] = [];
+        req.on("data", (chunk: Buffer) => chunks.push(chunk));
+        req.on("end", () => {
+          const { method, headers } = req;
+          const body = Buffer.concat(chunks).toString();
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({ method, type: headers["content-type"], identity: headers["x-portal-identity"], body }),
+          );
+        });
         return;
       }
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
@@ -63,6 +85,7 @@ describe("agent app fetch", () => {
         if (viewer !== "U1") return { status: "denied" as const };
         return {
           status: "ok" as const,
+          id,
           endpoint: { host: "127.0.0.1", port: id === "down" ? downPort : upstreamPort },
         };
       },
@@ -98,6 +121,21 @@ describe("agent app fetch", () => {
 
   it("hides an out-of-reach app", async () => {
     assert.equal((await get("/v1/apps/mine/fetch", "U2")).status, 404);
+    assert.equal((await post("/v1/apps/mine/fetch", "U2", "{}", "application/json")).status, 404);
+  });
+
+  it("presents the actor to the app as its signed-in viewer", async () => {
+    const response = await get("/v1/apps/mine/fetch?path=%2Fecho", "U1");
+    const seen = JSON.parse(((await response.json()) as { body: string }).body);
+    assert.equal(seen.method, "GET");
+    assert.equal((await verifyPortalIdentity(seen.identity, viewerIdentityKey(SECRET, "mine"), Date.now()))?.p, "U1");
+  });
+
+  it("forwards a POST body and its content type intact", async () => {
+    const body = JSON.stringify({ decision: "approve", lines: [1, "two"] });
+    const response = await post("/v1/apps/mine/fetch?path=%2Fecho", "U1", body, "application/merge-patch+json");
+    const seen = JSON.parse(((await response.json()) as { body: string }).body);
+    assert.deepEqual([seen.method, seen.type, seen.body], ["POST", "application/merge-patch+json", body]);
   });
 
   it("truncates at the requested byte cap", async () => {
