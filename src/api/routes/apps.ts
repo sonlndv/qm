@@ -1412,7 +1412,7 @@ async function appLogs(ctx: ApiCtx): Promise<void> {
 }
 
 async function fetchApp(ctx: ApiCtx): Promise<void> {
-  const { req, res, app, params, capability, actor, url, method, body, secret } = ctx;
+  const { req, res, app, params, capability, actor, url, method, rawBody, secret } = ctx;
   const viewer = capability?.actorId ?? actor?.p;
   if (!viewer) return sendJson(res, 401, { error: "capability_required" });
   const path = normalizedAppFetchPath(url.searchParams.get("path"));
@@ -1433,7 +1433,7 @@ async function fetchApp(ctx: ApiCtx): Promise<void> {
       method === "POST"
         ? {
             contentType: headerValue(req, "content-type") ?? "application/json",
-            bytes: Buffer.from(JSON.stringify(body)),
+            bytes: Buffer.from(rawBody),
           }
         : undefined,
   };

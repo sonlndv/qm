@@ -34,6 +34,7 @@ export interface BaseCtx {
 
 export interface ApiCtx extends BaseCtx {
   body: unknown;
+  rawBody: string;
   capability: CapabilityClaims | null;
   actor?: PortalIdentity | null;
 }

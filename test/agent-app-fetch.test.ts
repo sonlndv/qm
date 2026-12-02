@@ -132,7 +132,7 @@ describe("agent app fetch", () => {
   });
 
   it("forwards a POST body and its content type intact", async () => {
-    const body = JSON.stringify({ decision: "approve", lines: [1, "two"] });
+    const body = '{ "decision": "approve",  "scope": "mine", "lines": [1, "two"] }';
     const response = await post("/v1/apps/mine/fetch?path=%2Fecho", "U1", body, "application/merge-patch+json");
     const seen = JSON.parse(((await response.json()) as { body: string }).body);
     assert.deepEqual([seen.method, seen.type, seen.body], ["POST", "application/merge-patch+json", body]);

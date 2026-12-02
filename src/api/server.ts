@@ -465,6 +465,7 @@ function buildFastify(wiring: Wiring, server: Server): { fastify: FastifyInstanc
         const ctx: ApiCtx = {
           ...base,
           body: g.body,
+          rawBody: raw,
           capability: g.capability,
           actor: g.actor,
         };
@@ -535,6 +536,7 @@ function buildFastify(wiring: Wiring, server: Server): { fastify: FastifyInstanc
     const ctx: ApiCtx = {
       ...baseCtx(request.raw, reply.raw, wiring),
       body: g.body,
+      rawBody: rawBodies.get(request.raw) ?? "",
       capability: g.capability,
       actor: g.actor,
     };
