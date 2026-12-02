@@ -40,6 +40,7 @@ import { deliversToOwner, withSharing } from "./app-cron-share.ts";
 import type { App, VisibleCron } from "./app.ts";
 import { ambientTenant, type Tenant } from "../tenants/context.ts";
 import { isOwnScopeBotWork, loadsScopeContext } from "../resolution/context-filter.ts";
+import { cronIdOf } from "../sessions/session-store.ts";
 
 export interface CronCreateRequest {
   runtime?: Cron["runtime"];
@@ -354,6 +355,22 @@ function conversationSessionRef(
   return background || capability.scopeId !== cronScopeId ? undefined : capability.threadRef;
 }
 
+async function cronChangeRefusal(
+  app: App,
+  cron: Cron,
+  capability: CapabilityClaims,
+): Promise<ControlErr<"forbidden"> | null> {
+  if (cronIdOf(capability.threadRef) === cron.id)
+    return {
+      ok: false,
+      code: "forbidden",
+      message: `this run was started by cron ${cron.id}, so it can't change that cron's task, title, schedule, model, destination or on/off state — leave what the next fire should know with the cron note action, and tell the owner what to change so they can edit it from their own chat`,
+    };
+  return (await administersCron(app, cron, capability))
+    ? null
+    : { ok: false, code: "forbidden", message: "not your cron" };
+}
+
 function cronPatchChanges(before: Cron, patch: CronPatch): boolean {
   return (Object.entries(patch) as Array<[keyof CronPatch, unknown]>).some(
     ([key, value]) => !isDeepStrictEqual(before[key as keyof Cron], value),
@@ -634,8 +651,8 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     async patchCron(id, req, capability) {
       const before = await app.getCron(id);
       if (!before) return { ok: false, code: "not_found", message: `no cron ${id}` };
-      if (!(await administersCron(app, before, capability)))
-        return { ok: false, code: "forbidden", message: "not your cron" };
+      const refusal = await cronChangeRefusal(app, before, capability);
+      if (refusal) return refusal;
       const patch = patchFromCronPatchRequest(before, req, capability);
       if ("ok" in patch) return patch;
       const owner = await ownsCron(app, before, capability.actorId);
@@ -730,8 +747,8 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     async deleteCron(id, capability) {
       const cron = await app.getCron(id);
       if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
-      if (!(await administersCron(app, cron, capability)))
-        return { ok: false, code: "forbidden", message: "not your cron" };
+      const refusal = await cronChangeRefusal(app, cron, capability);
+      if (refusal) return refusal;
       await app.deleteCron(id, capability);
       await notifyEdit(cron, capability, ["deleted"]);
       return { ok: true };
@@ -740,8 +757,8 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     async setCronEnabled(id, enabled, capability) {
       const cron = await app.getCron(id);
       if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
-      if (!(await administersCron(app, cron, capability)))
-        return { ok: false, code: "forbidden", message: "not your cron" };
+      const refusal = await cronChangeRefusal(app, cron, capability);
+      if (refusal) return refusal;
       if (cron.enabled === enabled) return { ok: true, cron };
       await app.setCronEnabled(id, enabled);
       await notifyEdit(cron, capability, [`enabled=${enabled}`]);
@@ -777,8 +794,8 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     async retargetCron(id, destinationKey, capability) {
       const cron = await app.getCron(id);
       if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
-      if (!(await administersCron(app, cron, capability)))
-        return { ok: false, code: "forbidden", message: "not your cron" };
+      const refusal = await cronChangeRefusal(app, cron, capability);
+      if (refusal) return refusal;
       const resolved = resolveCapabilityDestination(capability, destinationKey);
       if (!resolved.ok) {
         return {
