@@ -1705,7 +1705,7 @@ export const appRoutes: ReadonlyArray<Route<ApiCtx>> = [
     handle: getApp,
   },
   { method: "GET", path: "/v1/apps/:id/fetch", auth: "either", handle: fetchApp },
-  { method: "POST", path: "/v1/apps/:id/fetch", auth: "either", maxBodyBytes: AGENT_FETCH_MAX_BYTES, handle: fetchApp },
+  { method: "POST", path: "/v1/apps/:id/fetch", auth: "either", handle: fetchApp },
   { method: "GET", path: "/v1/apps/:id/logs", auth: "either", handle: appLogs },
   { method: "GET", path: "/v1/apps/:id/git-url", auth: "either", handle: appGitUrl },
   { method: "POST", path: "/v1/apps/:id/rollback", auth: "source", handle: rollbackApp },
