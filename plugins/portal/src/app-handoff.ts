@@ -15,6 +15,7 @@ interface HandoffClaims {
   k: "handoff";
   sub: string;
   name?: string;
+  appOnly?: true;
   t: string;
   host: string;
   returnTo: string;
@@ -36,7 +37,7 @@ export interface AppHandoffDeps {
   claim(jti: string): Promise<boolean>;
   session(req: IncomingMessage): HandoffSession | null;
   signOut(res: ServerResponse): void;
-  signInApp(res: ServerResponse, who: { sub: string; name?: string; t: string }): void;
+  signInApp(res: ServerResponse, who: { sub: string; name?: string; t: string; appOnly?: true }): void;
   page(res: ServerResponse, status: number, html: string): void;
   errorHtml(detail: string): string;
 }
@@ -79,6 +80,7 @@ function mintHandoff(who: HandoffSession, target: AppTarget, returnTo: string, k
     k: "handoff",
     sub: who.sub,
     ...(who.name ? { name: who.name } : {}),
+    ...(who.appOnly ? { appOnly: true } : {}),
     t: target.tenant,
     host: target.host,
     returnTo: hostReturnTo(returnTo),
@@ -92,6 +94,7 @@ function openHandoff(token: string | null, key: Buffer, tenant: string, host: st
   const p = open(token, key);
   if (!p || p.k !== "handoff" || typeof p.exp !== "number" || Date.now() >= p.exp * 1000) return null;
   if (typeof p.sub !== "string" || !p.sub || typeof p.jti !== "string" || typeof p.returnTo !== "string") return null;
+  if (p.appOnly !== undefined && p.appOnly !== true) return null;
   if (p.t !== tenant || p.host !== host) return null;
   return p as unknown as HandoffClaims;
 }
@@ -137,7 +140,7 @@ export function createAppHandoff(deps: AppHandoffDeps) {
       const app = await target(to);
       if (!app) return deps.page(res, 400, deps.errorHtml("unknown app address"));
       const session = deps.session(req);
-      if (!session || session.appOnly || session.t !== app.tenant) {
+      if (!session || session.t !== app.tenant) {
         deps.signOut(res);
         return redirect(res, `/auth/login?returnTo=${encodeURIComponent(`/auth/host?to=${encodeURIComponent(to)}`)}`);
       }

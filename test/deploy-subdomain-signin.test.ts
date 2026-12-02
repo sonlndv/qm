@@ -216,7 +216,7 @@ test("subdomain ingress: portal sign-in admits the owner, denies strangers, boun
     sessions: createPostgresSessionStore(backings.databaseUrl),
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
   } as unknown as Parameters<typeof createApp>[0]);
-  await app.deploy({
+  const published = await app.deploy({
     ownerScopeId: scopeId("personal", "alice@example.com"),
     createdBy: "alice@example.com",
     entrypoint: "x",
@@ -246,6 +246,28 @@ test("subdomain ingress: portal sign-in admits the owner, denies strangers, boun
       browser.headers.location,
       `${LOGIN_URL}/auth/login?returnTo=${encodeURIComponent("https://mysite.apps.example.com/consultants?x=1&dpl_signin=1")}`,
     );
+
+    await app.setAppEmbedAncestors(published.id, ["https://host.example.com"]);
+    for (const cookie of ["", `portal_session=${mintPortalSession("alice@example.com", -1)}`]) {
+      const frame = await httpGet(port, "/consultants?x=1", {
+        Host: host,
+        Accept: "text/html",
+        "Sec-Fetch-Dest": "iframe",
+        ...(cookie ? { Cookie: cookie } : {}),
+      });
+      assert.equal(frame.status, 401);
+      assert.equal(frame.headers.location, undefined);
+      assert.equal(frame.headers["content-security-policy"], "frame-ancestors 'self' https://host.example.com");
+      assert.match(frame.body, /target="_top"/);
+      assert.ok(frame.body.includes(browser.headers.location!.toString().replaceAll("&", "&amp;")));
+    }
+    const failedFrame = await httpGet(port, "/consultants?x=1&dpl_signin=1", {
+      Host: host,
+      Accept: "text/html",
+      "Sec-Fetch-Dest": "iframe",
+    });
+    assert.equal(failedFrame.status, 401);
+    assert.match(failedFrame.body, /target="_top"/);
 
     const stillSignedOut = await httpGet(port, "/consultants?x=1&dpl_signin=1", { Host: host, Accept: "text/html" });
     assert.equal(

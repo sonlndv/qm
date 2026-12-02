@@ -11,6 +11,7 @@ import { withTenant } from "../../tenants/context.ts";
 import { tenantAllowsEmail } from "../../tenants/settings.ts";
 import { bootTenant } from "../../tenants/boot.ts";
 import { labelOfAppHost } from "../../tenants/app-handle.ts";
+import { isTenantId } from "../../../plugins/chassis/src/tenant.ts";
 import { trimTrailingSlashes } from "../../util/text.ts";
 import { externalOrgSchema } from "../../tenants/self-serve.ts";
 import { scopeId } from "../../types.ts";
@@ -115,6 +116,12 @@ function requestedEmail(ctx: ApiCtx): string | null {
 async function emailAllowed(ctx: ApiCtx): Promise<void> {
   const email = requestedEmail(ctx);
   if (!email) return;
+  const requestedTenant = ctx.url.searchParams.get("appTenant");
+  if (requestedTenant !== null) {
+    if (!isTenantId(requestedTenant)) return sendJson(ctx.res, 400, { error: "bad_request" });
+    const admitted = await inTenant(requestedTenant, (tenant) => admission({ ...ctx, tenant }, email));
+    return sendJson(ctx.res, 200, { allowed: admitted.appOnly === true });
+  }
   const tenants = ctx.deps.directory.tenantsForEmail;
   if (ctx.tenant || !tenants) return sendJson(ctx.res, 200, await admission(ctx, email));
   for (const { id } of await tenants(email)) {

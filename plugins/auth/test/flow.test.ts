@@ -1,4 +1,5 @@
 import test from "node:test";
+import { sealAppAuthPin } from "../../chassis/src/app-auth-pin.ts";
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import { ClaimStoreUnavailableError } from "../../chassis/src/claims.ts";
@@ -388,6 +389,24 @@ test("an invited external address signs in through core's answer and an uninvite
     redirect: "manual",
   });
   assert.equal(revoked.status, 403, "a link minted before the invitation was revoked must not redeem");
+});
+
+test("app sign-in pins a grant through the link and code without allowing workspace sign-in", async (t) => {
+  const tenant = "00000000-0000-4000-8000-00000000000a";
+  let granted = true;
+  const h = await startHarness({ emailAllowed: async (email, target) => granted && email === "guest@partner.test" && target === tenant });
+  t.after(() => h.close());
+  await requestLink(h, { email: "guest@partner.test" });
+  assert.equal(h.mailer.sent.length, 0);
+  const pin = sealAppAuthPin(CLIENT_SECRET, tenant, "state-value");
+  const { verifier } = await requestLink(h, { email: "guest@partner.test", qm_app_pin: pin });
+  const code = new URL(await redeem(h)).searchParams.get("code")!;
+  assert.equal((await exchange(h, code, verifier)).status, 200);
+  await requestLink(h, { email: "guest@partner.test", qm_app_pin: pin });
+  granted = false;
+  assert.equal((await openLink(h, linkFrom(h.mailer))).status, 403);
+  const bad = await fetch(`${h.base}/authorize?${authorizeQuery({ qm_app_pin: pin, state: "different" })}`);
+  assert.equal(bad.status, 400);
 });
 
 test("the confirmation page is identical for permitted and unknown addresses", async (t) => {

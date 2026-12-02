@@ -11,6 +11,7 @@ export interface AuthRequest {
   nonce: string;
   codeChallenge: string;
   scope: string;
+  appTenant?: string;
 }
 
 export interface LinkClaims extends AuthRequest {
@@ -23,6 +24,7 @@ export interface CodeClaims {
   redirectUri: string;
   nonce: string;
   codeChallenge: string;
+  appTenant?: string;
   email: string;
 }
 
@@ -142,6 +144,7 @@ export class TokenSigner {
         cc: claims.codeChallenge,
         em: claims.email,
         at: claims.authTime,
+        ...(claims.appTenant ? { tenant: claims.appTenant } : {}),
       },
       ttlS,
       nowMs,
@@ -163,6 +166,7 @@ export class TokenSigner {
         nonce: no as string,
         codeChallenge: cc as string,
         email: em as string,
+        ...(typeof payload.tenant === "string" ? { appTenant: payload.tenant } : {}),
         ...(typeof payload.at === "number" ? { authTime: payload.at } : {}),
       },
       jti: String(payload.jti),
@@ -189,6 +193,7 @@ function requestClaims(request: AuthRequest): Record<string, unknown> {
     no: request.nonce,
     cc: request.codeChallenge,
     sc: request.scope,
+    ...(request.appTenant ? { tenant: request.appTenant } : {}),
   };
 }
 
@@ -201,6 +206,7 @@ function readRequest(payload: JWTPayload): AuthRequest | null {
     state: st as string,
     nonce: no as string,
     codeChallenge: cc as string,
+    ...(typeof payload.tenant === "string" ? { appTenant: payload.tenant } : {}),
     scope: sc as string,
   };
 }

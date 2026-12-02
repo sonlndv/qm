@@ -885,13 +885,17 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
       : `${loginUrl}${deps.deployAppsLoginPath ?? "/auth/login"}?returnTo=${encodeURIComponent(returnTo)}`;
     if (!wantsHtml) {
       sendJson(res, 401, { error: "unauthorized", message: "sign-in required", loginUrl: signIn });
-    } else if (signInAttempted) {
+    } else if (dest === "iframe" || signInAttempted) {
       res.writeHead(401, {
         "content-type": "text/html; charset=utf-8",
         "cache-control": "no-store",
         "x-content-type-options": "nosniff",
       });
-      res.end(signInFailedHtml(signIn));
+      res.end(
+        signInAttempted
+          ? signInFailedHtml(signIn)
+          : gateCardHtml("Sign in to this app", `<p><a href="${escapeHtml(signIn)}" target="_top">Sign in</a></p>`),
+      );
     } else {
       res.writeHead(302, { location: signIn, "cache-control": "no-store" });
       res.end();
@@ -1096,7 +1100,7 @@ function signInFailedHtml(signIn: string): string {
   return gateCardHtml(
     "Sign-in didn't reach this app",
     `<p>You signed in, but this app never received your session. This usually means the app gateway is misconfigured — tell whoever runs it.</p>
-<p><a href="${escapeHtml(signIn)}">Try signing in again</a></p>`,
+<p><a href="${escapeHtml(signIn)}" target="_top">Try signing in again</a></p>`,
   );
 }
 

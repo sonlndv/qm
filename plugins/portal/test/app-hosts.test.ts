@@ -94,7 +94,7 @@ function onHost(host: string, path: string, cookie = ""): Promise<HostResponse> 
   });
 }
 
-function session(tenant: string): string {
+function session(tenant: string, appOnly = false): string {
   const now = Math.floor(Date.now() / 1000);
   const claims = {
     k: "session",
@@ -104,6 +104,7 @@ function session(tenant: string): string {
     iat: now,
     exp: now + 600,
     t: tenant,
+    ...(appOnly ? { appOnly: true } : {}),
   };
   return `portal_session=${seal(claims, sessionKey)}`;
 }
@@ -137,6 +138,22 @@ test("a shared-host session hands off to its own company's app host as a host-on
   const claims = open(readCookie(cookie.split(";")[0], "portal_session"), sessionKey);
   assert.equal(claims?.t, alpha);
   assert.equal((await onHost("nitroduck-dash.qm.test", handoff)).status, 400);
+});
+
+test("app-only handoff retains restricted authority and rejects another tenant", async () => {
+  const to = "http://nitroduck-dash.qm.test/reports";
+  const start = await onHost("mt.qm.test", `/auth/host?to=${encodeURIComponent(to)}`, session(alpha, true));
+  assert.equal(start.status, 302);
+  const handoff = new URL(start.location);
+  assert.equal((await onHost("beta7-dash.qm.test", handoff.pathname + handoff.search)).status, 400);
+  const landed = await onHost(handoff.host, handoff.pathname + handoff.search);
+  const cookie = minted(landed)!;
+  assert.doesNotMatch(cookie, /domain=/i);
+  assert.equal(open(readCookie(cookie.split(";")[0], "portal_session"), sessionKey)?.appOnly, true);
+  assert.equal((await onHost("mt.qm.test", "/", cookie.split(";")[0])).status, 403);
+  assert.equal((await onHost(handoff.host, handoff.pathname + handoff.search)).status, 400);
+  const cross = await onHost("mt.qm.test", `/auth/host?to=${encodeURIComponent("http://beta7-dash.qm.test/")}`, session(alpha, true));
+  assert.match(cross.location, /^\/auth\/login\?/);
 });
 
 test("another company's app host gets no handoff and is sent to sign in", async () => {

@@ -1,4 +1,6 @@
 import { reportBackendError } from "../../chassis/src/error-reporting.ts";
+import { openAppAuthPin } from "../../chassis/src/app-auth-pin.ts";
+import { signedHeaders, withSourceAuthNonce } from "../../chassis/src/core-client.ts";
 import { createHmac } from "node:crypto";
 import { coreRememberedSessions, type RememberedSessions, type RememberedSession } from "./sessions.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -28,7 +30,7 @@ export interface AuthDeps {
   mailer: Mailer | null;
   brandName?: () => string;
   trustedSignInLabel?: string;
-  emailAllowed?: (email: string) => Promise<boolean>;
+  emailAllowed?: (email: string, appTenant?: string) => Promise<boolean>;
   now?: () => number;
   onBackgroundTask?: (task: Promise<void>) => void;
 }
@@ -95,6 +97,9 @@ function readAuthorizeRequest(
   const state = params.get("state") ?? "";
   const nonce = params.get("nonce") ?? "";
   if (!state || state.length > 512) return { problem: "This sign-in request is missing its state." };
+  const pin = params.get("qm_app_pin");
+  const appTenant = pin ? openAppAuthPin(cfg.clientSecret, pin, state) : null;
+  if (pin && !appTenant) return { problem: "This sign-in request has an invalid app target." };
   if (!nonce || nonce.length > 512) return { problem: "This sign-in request is missing its nonce." };
   const scope = params.get("scope") ?? "openid";
   if (!scope.split(/\s+/).includes("openid")) return { problem: "This sign-in request must ask for the openid scope." };
@@ -106,7 +111,7 @@ function readAuthorizeRequest(
   if (rawMaxAge !== null && (!/^\d+$/.test(rawMaxAge) || !Number.isSafeInteger(Number(rawMaxAge))))
     return { problem: "max_age must be a nonnegative whole number of seconds." };
   return {
-    request: { clientId, redirectUri, state, nonce, codeChallenge, scope },
+    request: { clientId, redirectUri, state, nonce, codeChallenge, scope, ...(appTenant ? { appTenant } : {}) },
     prompt,
     maxAge: rawMaxAge === null ? undefined : Number(rawMaxAge),
   };
@@ -119,11 +124,29 @@ export function createAuthHandler(deps: AuthDeps): (req: IncomingMessage, res: S
   const brandName = deps.brandName ?? ((): string => cfg.brandName);
   const invited =
     deps.emailAllowed ??
-    ((email: string): Promise<boolean> => coreEmailAllowed(cfg.coreApiUrl, cfg.coreSigningSecret, email, "auth"));
-  const emailAllowed = async (email: string): Promise<boolean> =>
+    (async (email: string, appTenant?: string): Promise<boolean> => {
+      if (await coreEmailAllowed(cfg.coreApiUrl, cfg.coreSigningSecret, email, "auth")) return true;
+      if (!appTenant) return false;
+      const path = withSourceAuthNonce(
+        `/v1/auth/broker/email-allowed?email=${encodeURIComponent(email)}&appTenant=${encodeURIComponent(appTenant)}`,
+        cfg.coreSigningSecret,
+      );
+      try {
+        const response = await fetch(`${cfg.coreApiUrl}${path}`, {
+          headers: signedHeaders(cfg.coreSigningSecret, "GET", path),
+          signal: AbortSignal.timeout(4_000),
+        });
+        const body: unknown = await response.json();
+        return response.ok && !!body && typeof body === "object" && "allowed" in body && body.allowed === true;
+      } catch (error) {
+        console.error(`[auth] core app admission lookup failed: ${errMessage(error)}`);
+        return false;
+      }
+    });
+  const emailAllowed = async (email: string, appTenant?: string): Promise<boolean> =>
     cfg.allowedEmails.includes(email) ||
     (Boolean(cfg.allowedEmailDomain) && email.endsWith(`@${cfg.allowedEmailDomain}`)) ||
-    invited(email);
+    invited(email, appTenant);
   const now = deps.now ?? Date.now;
   const notify = deps.onBackgroundTask ?? ((task: Promise<void>) => void task.catch(() => undefined));
   const formAction = `${cfg.publicPath}/authorize`;
@@ -243,6 +266,7 @@ export function createAuthHandler(deps: AuthDeps): (req: IncomingMessage, res: S
         nonce: request.nonce,
         codeChallenge: request.codeChallenge,
         email,
+        ...(request.appTenant ? { appTenant: request.appTenant } : {}),
         authTime,
       },
       cfg.codeTtlS,
@@ -281,7 +305,7 @@ export function createAuthHandler(deps: AuthDeps): (req: IncomingMessage, res: S
       if (
         session &&
         (parsed.maxAge === undefined || Math.floor(now() / 1000) - session.authTime <= parsed.maxAge) &&
-        (await emailAllowed(session.email))
+        (await emailAllowed(session.email, parsed.request.appTenant))
       )
         return issueCode(res, parsed.request, session.email, session.authTime, sessionCookie(token, session));
     }
@@ -339,7 +363,7 @@ export function createAuthHandler(deps: AuthDeps): (req: IncomingMessage, res: S
       );
     }
     const matched = await verifyPassword(password, cfg.passwordUsers.get(email));
-    if (!matched || !(await emailAllowed(email))) {
+    if (!matched || !(await emailAllowed(email, request.appTenant))) {
       console.warn(`[auth] password sign-in refused for ${email}`);
       return reject(401, "That email address or password is incorrect.");
     }
@@ -362,7 +386,7 @@ export function createAuthHandler(deps: AuthDeps): (req: IncomingMessage, res: S
     const nowMs = now();
     const within = async (kind: string, value: string, limit: number): Promise<boolean> =>
       withinRateLimit(claims, { secret: cfg.tokenSecret, kind, value, limit, windowS: cfg.sendWindowS, nowMs });
-    if (!(await emailAllowed(email))) {
+    if (!(await emailAllowed(email, request.appTenant))) {
       console.warn(`[auth] sign-in link suppressed: ${email} is not on the permitted list`);
       return;
     }
@@ -482,7 +506,7 @@ export function createAuthHandler(deps: AuthDeps): (req: IncomingMessage, res: S
         "The sign-in configuration changed after this link was sent. Start again.",
       );
     }
-    if (!(await emailAllowed(link.email))) {
+    if (!(await emailAllowed(link.email, link.appTenant))) {
       return problem(res, 403, "This address can't sign in", "Your administrator has not allowed this email address.");
     }
     let session: RememberedSession & { token: string };
@@ -537,7 +561,7 @@ export function createAuthHandler(deps: AuthDeps): (req: IncomingMessage, res: S
     if (!codeClaimed) return sendJson(res, 400, { error: "invalid_grant" });
     if (!pkceMatches(form.get("code_verifier") ?? "", granted.codeChallenge))
       return sendJson(res, 400, { error: "invalid_grant" });
-    if (!(await emailAllowed(granted.email))) return sendJson(res, 400, { error: "invalid_grant" });
+    if (!(await emailAllowed(granted.email, granted.appTenant))) return sendJson(res, 400, { error: "invalid_grant" });
 
     const nowMs = now();
     const sub = subjectFor(cfg.issuer, granted.email);

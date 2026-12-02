@@ -25,6 +25,7 @@ let email: string | null = "founder@company.test";
 let principalTenants: unknown[] = [];
 let canonicalStatus = 200;
 let admitted = true;
+let appOnlyAdmission = false;
 let orgs: unknown = undefined;
 let selfServe = false;
 const selfServed: Array<Record<string, unknown>> = [];
@@ -99,7 +100,7 @@ const upstream = createServer((req, res) => {
     }
     if (path === "/v1/auth/broker/email-allowed") {
       admissions.push(identityTenant(req.headers["x-portal-identity"]));
-      return void res.end(JSON.stringify({ allowed: admitted }));
+      return void res.end(JSON.stringify({ allowed: admitted, ...(appOnlyAdmission ? { appOnly: true } : {}) }));
     }
     surface.push(identityTenant(req.headers["x-portal-identity"]));
     res.end(JSON.stringify({ path }));
@@ -580,6 +581,28 @@ test("signing in for a company's app binds that company with no chooser, then ha
   const out = await onHost("portal.test", signedIn.location, session);
   assert.equal(out.status, 302);
   assert.match(out.location, /^http:\/\/alpha-dash\.apps\.test\/auth\/handoff\?token=/);
+});
+
+test("a pinned app grant admits a non-member only to that app tenant", async () => {
+  tenants = [];
+  admitted = true;
+  appOnlyAdmission = true;
+  try {
+    const signedIn = await signInForApp("http://alpha-dash.apps.test/");
+    assert.equal(signedIn.status, 302);
+    const cookie = pair(signedIn.cookies, "portal_session")!;
+    const claims = open(readCookie(cookie, "portal_session"), sessionKey);
+    assert.equal(claims?.t, alpha);
+    assert.equal(claims?.appOnly, true);
+    assert.equal((await onHost("portal.test", "/", cookie)).status, 403);
+    admitted = false;
+    const revoked = await signInForApp("http://alpha-dash.apps.test/");
+    assert.equal(revoked.status, 403);
+    assert.equal(pair(revoked.cookies, "portal_session"), undefined);
+  } finally {
+    appOnlyAdmission = false;
+    admitted = true;
+  }
 });
 
 test("signing in for a company's app with an account outside it shows no access and starts no session", async () => {

@@ -1,4 +1,5 @@
 import { authBrokerMount } from "../../chassis/src/auth-broker-config.ts";
+import { sealAppAuthPin } from "../../chassis/src/app-auth-pin.ts";
 import {
   DESKTOP_LAUNCH_SCRIPT,
   DESKTOP_LAUNCH_SCRIPT_HASH,
@@ -247,7 +248,7 @@ const appHandoff = createAppHandoff({
   claim: (jti) => claimTrusted(`handoff:${jti}`, Date.now() + 120_000),
   session: (req) => currentSession(req),
   signOut: (res) => setSession(res, signedOutCookies(SECURE_COOKIES, COOKIE_DOMAIN, STALE_COOKIE_DOMAIN)),
-  signInApp: (res, who) => setAuthenticatedSession(res, who.sub, who.name, false, who.t, false),
+  signInApp: (res, who) => setAuthenticatedSession(res, who.sub, who.name, who.appOnly, who.t, false),
   page: (res, status, html) => sendHtml(res, status, html),
   errorHtml: (detail) => signInErrorHtml(detail),
 });
@@ -740,7 +741,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   const brokerPath = brokerRouteFor(method, pathname);
   const reauthentication =
     (method === "GET" &&
-      ["/auth/login", "/auth/callback", "/auth/trusted/login", "/auth/trusted/callback"].includes(pathname)) ||
+      ["/auth/login", "/auth/callback", "/auth/trusted/login", "/auth/trusted/callback", "/auth/host"].includes(pathname)) ||
     (method === "POST" && pathname === "/auth/logout") ||
     brokerPath !== null;
   if (currentSession(req)?.appOnly && !reauthentication) {
@@ -1423,7 +1424,7 @@ function setAuthenticatedSession(
   ]);
 }
 
-function authLogin(req: IncomingMessage, res: ServerResponse, url: URL): void {
+async function authLogin(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
   if (
     trustedOidc &&
     trustedSignInLabel &&
@@ -1458,7 +1459,10 @@ function authLogin(req: IncomingMessage, res: ServerResponse, url: URL): void {
   setSession(res, [
     setCookie("portal_oidc_tmp", seal(tmp, tmpKey), { path: "/auth", maxAge: TMP_TTL_S, secure: SECURE_COOKIES }),
   ]);
-  res.writeHead(302, { location: buildAuthorizeUrl(OIDC, { state, nonce, challenge }), "cache-control": "no-store" });
+  const authorize = new URL(buildAuthorizeUrl(OIDC, { state, nonce, challenge }));
+  const pin = AUTH_BROKER_UPSTREAM ? await appHandoff.pin(returnTo) : undefined;
+  if (pin) authorize.searchParams.set("qm_app_pin", sealAppAuthPin(OIDC.clientSecret, pin, state));
+  res.writeHead(302, { location: authorize.toString(), "cache-control": "no-store" });
   res.end();
 }
 
@@ -1502,14 +1506,20 @@ async function authCallback(req: IncomingMessage, res: ServerResponse, url: URL)
   } catch (e) {
     return fail(errMessage(e, "sign-in failed"));
   }
+  const pin = await appHandoff.pin(tmp.returnTo);
+  const email = verifiedEmail(signIn.userinfo);
+  if (pin && email && !tenants.some(({ id }) => id === pin)) {
+    const admission = await coreEmailAdmission(CORE, CORE_SIGNING_SECRET, email, "portal", portalIdentityHeaders(email, pin));
+    if (admission.appOnly) tenants.push({ id: pin });
+  }
   return tenantChoice.settle(
     res,
     { signIn },
     tmp.returnTo,
     tenants,
-    await appHandoff.pin(tmp.returnTo),
+    pin,
     req,
-    verifiedEmail(signIn.userinfo),
+    email,
   );
 }
 

@@ -96,7 +96,7 @@ export async function startHarness(
     claims?: ClaimStore & { calls: string[][] };
     brandName?: () => string;
     trustedSignInLabel?: string;
-    emailAllowed?: (email: string) => Promise<boolean>;
+    emailAllowed?: (email: string, appTenant?: string) => Promise<boolean>;
     sessions?: RememberedSessions;
   } = {},
 ): Promise<Harness> {

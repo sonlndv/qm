@@ -13,6 +13,7 @@ import { createAclStore } from "../src/acl/acl-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { portalSession } from "../src/deploy/viewer-session.ts";
 import { deriveKey, seal } from "../plugins/portal/src/session.ts";
+import { signedHeaders, withSourceAuthNonce } from "../plugins/chassis/src/core-client.ts";
 import { scopeId } from "../src/types.ts";
 import { deployRef, encodeRef } from "../src/acl/resource-ref.ts";
 import type { FeatureFlagStore } from "../src/feature-flags.ts";
@@ -108,6 +109,7 @@ test("app-only gateway checks exact current personal read grants without inherit
   const server = createApiServer(app, {
     ...testCore(),
     featureFlags: externalSharingOn,
+    acl,
     identity,
     signingSecret: secret,
     replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
@@ -146,8 +148,14 @@ test("app-only gateway checks exact current personal read grants without inherit
       req.on("error", reject);
       req.end();
     });
+  const appAdmission = async (target: string) => {
+    const path = withSourceAuthNonce(`/v1/auth/broker/email-allowed?email=${encodeURIComponent(guest)}&appTenant=${target}`, secret);
+    const response = await fetch(`http://127.0.0.1:${port}${path}`, { headers: signedHeaders(secret, "GET", path) });
+    return (await response.json()) as { allowed: boolean };
+  };
   try {
     assert.equal((await get("shared")).status, 403);
+    assert.equal((await appAdmission(TEST_TENANT)).allowed, false);
     assert.equal((await get("org-app")).status, 403, "org ownership is not an app-only entitlement");
     for (const granteeScopeId of [scopeId("org", "acme"), scopeId("channel", "C1")]) {
       await acl.grant(tenant, {
@@ -169,6 +177,8 @@ test("app-only gateway checks exact current personal read grants without inherit
     assert.equal((await get("shared")).status, 403, "a write grant cannot confer app-only management access");
     assert.equal(upstreamHits, 0);
     await app.shareApp(shared.id, scopeId("personal", guest), "read", { createdBy: "owner@example.test" });
+    assert.equal((await appAdmission(TEST_TENANT)).allowed, true);
+    assert.equal((await appAdmission("00000000-0000-4000-8000-000000000099")).allowed, false);
     const granted = await get("shared", "/api/data", "POST");
     assert.equal(granted.status, 200, "read grants allow using the app, including its POST API");
     assert.equal(JSON.parse(granted.body).cookie, undefined, "gateway cookie never reaches app");
@@ -179,6 +189,7 @@ test("app-only gateway checks exact current personal read grants without inherit
     assert.equal((await get("shared")).status, 403, "manual deactivation overrides the current direct grant");
     await identity.reactivate(guest);
     await app.shareApp(shared.id, scopeId("personal", guest), null, { createdBy: "owner@example.test" });
+    assert.equal((await appAdmission(TEST_TENANT)).allowed, false);
     assert.equal((await get("shared")).status, 403, "same session is refused immediately after revoke");
     await app.shareApp(shared.id, scopeId("personal", guest), "read", { createdBy: "owner@example.test" });
     await app.renameApp(shared.id, "renamed");
