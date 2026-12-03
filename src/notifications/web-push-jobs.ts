@@ -3,7 +3,7 @@ import { DELIVERY_MAX_AGE_MS } from "../delivery/delivery-store.ts";
 import type { FeatureFlagStore } from "../feature-flags.ts";
 import { foldPrincipalId } from "../directory/person-refs.ts";
 import { poolBoss } from "../cron/job-queue.ts";
-import { queryPoolSize, type PgPool } from "../persistence/pg-pool.ts";
+import type { PgPool } from "../persistence/pg-pool.ts";
 import { msOf } from "../sessions/items.ts";
 import type { EnqueueReplyPush } from "../sessions/session-store.ts";
 import { inTenant } from "../tenants/claim.ts";
@@ -12,6 +12,7 @@ import { REPLY_RECOVERY_INTERVAL_MS, webNotificationsOn } from "./reply-notifica
 import { reportFailure, reportFailureAs } from "../util/errors.ts";
 
 const QUEUE = "web-reply-push";
+const WEB_PUSH_WORKERS = 10;
 
 interface PushJob {
   tenantId: string;
@@ -86,6 +87,7 @@ export function createWebPushJobs(
          JOIN sessions s ON s.tenant_id = p.tenant_id AND s.id = p.session_id
          JOIN items i ON i.tenant_id = s.tenant_id AND i.session_id = s.id AND i.seq = $5
         WHERE sub.tenant_id = $1 AND sub.id = $2 AND sub.person = $6
+          AND NOT (s.fire_and_forget AND p.archived)
           AND p.notified_at = ${msOf("i.created_at")} AND p.notified_at > COALESCE(p.read_at, 0)`,
       [tenant.id, subscriptionId, person, sessionId, seq, foldPrincipalId(person)],
     )) as PushMessage[];
@@ -149,7 +151,7 @@ export function createWebPushJobs(
     work(featureFlags: FeatureFlagStore) {
       return (starting ??= open()
         .then(() =>
-          boss.work(QUEUE, { localConcurrency: Math.ceil(queryPoolSize() / 2) }, async ([job]: Job<PushJob>[]) =>
+          boss.work(QUEUE, { localConcurrency: WEB_PUSH_WORKERS }, async ([job]: Job<PushJob>[]) =>
             inTenant(job!.data.tenantId, (tenant) => deliver(job!, tenant, featureFlags)),
           ),
         )

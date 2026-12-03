@@ -5,10 +5,12 @@ import { openModelConnectManager, type StatusResponse } from "./model-connect";
 import {
   alwaysSteer,
   api,
+  botRouting,
   fetchUiState,
   pinLatestPrompt,
   putUiState,
   setAlwaysSteer,
+  setBotRouting,
   setPinLatestPrompt,
   withBase,
 } from "./core-bridge";
@@ -18,6 +20,7 @@ import { icon } from "./icons";
 import { appState, can, signOut } from "./shell";
 import { isPlainLeftClick, UI_BASE } from "./deep-link";
 import { brandName } from "./ui";
+import { personasState } from "./shell-state";
 import { notificationsSettingsRow, onNotificationStateChange } from "./notifications";
 import { ADMIN_SECTIONS, OWNER_VIEWS, VIEW_TITLE, adminMounter, settingsRoute } from "./admin/sections";
 import { sessionsState, setGroupByActivity, setWebOnly } from "./sessions";
@@ -391,6 +394,20 @@ function sendWhileWorkingRow(): TemplateResult {
   );
 }
 
+function botRoutingRow(): TemplateResult | typeof nothing {
+  if (!personasState.enabled) return nothing;
+  return choiceRow(
+    "Suggest a bot as I type",
+    `In a new chat, picks the bot your message is for and shows it next to Send. Click the bot to send to ${brandName()} instead.`,
+    [
+      { value: true, label: "On" },
+      { value: false, label: "Off" },
+    ],
+    botRouting(),
+    setBotRouting,
+  );
+}
+
 const SURFACE_OPTIONS: Array<{ webOnly: boolean; label: string }> = [
   { webOnly: false, label: "All conversations" },
   { webOnly: true, label: "Web only" },
@@ -593,9 +610,11 @@ const PERSONAL_SECTIONS = ["general", "my-spend"];
 const NAV_VIEWS = new Set([...PERSONAL_SECTIONS, ...ADMIN_SECTIONS.flatMap((group) => group.views)]);
 
 function settingsSection(): string {
-  const view = settingsRoute(SETTINGS_BASE).view;
+  const { view, params, pathScope } = settingsRoute(SETTINGS_BASE);
   if (PERSONAL_SECTIONS.includes(view) || can("admin")) return view;
-  return can("owner") && OWNER_VIEWS.has(view) ? view : "general";
+  const unlockable =
+    can("developer") && view === "history" && !(pathScope || params.get("scope") || "org:").startsWith("org:");
+  return can("owner") && (OWNER_VIEWS.has(view) || unlockable) ? view : "general";
 }
 
 function settingsGo(url: string, replace = false): void {
@@ -616,6 +635,7 @@ const mountAdmin = adminMounter({
   apiBase: withBase("/api/admin"),
   org: () => appState.me?.org ?? "",
   fullAdmin: () => can("admin"),
+  developer: () => can("developer"),
   go: settingsGo,
   host: (view) => {
     if (view !== adminView || !adminHost) {
@@ -634,7 +654,7 @@ function navItem(view: string, section: string): TemplateResult {
   const active =
     view === section ||
     (view === "judgments" && section === "ackemoji") ||
-    (view === "users" && (section === "user" || section === "keychain"));
+    (view === "users" && (section === "user" || section === "keychain" || (section === "history" && !can("admin"))));
   return html`
     <a
       class="settings-nav-item ${active ? "active" : ""}"
@@ -668,7 +688,11 @@ function generalPane(): TemplateResult {
   return html`
     <div class="settings-general">
       ${titledSection("Plan", aiAccountsRow())} ${titledSection("Appearance", html`${themeRow()} ${languageRow()}`)}
-      ${titledSection("Chat", html`${openBehaviorRow()} ${pinPromptRow()} ${sendWhileWorkingRow()} ${notificationsSettingsRow()}`)}
+      ${titledSection(
+        "Chat",
+        html`${openBehaviorRow()} ${pinPromptRow()} ${sendWhileWorkingRow()} ${botRoutingRow()}
+        ${notificationsSettingsRow()}`,
+      )}
       ${titledSection("Sidebar", html`${sidebarSurfaceRow()} ${sidebarGroupingRow()}`)}
       ${titledSection("Desktop", desktopRow())}
       ${titledSection(

@@ -16,6 +16,7 @@ export interface Harness {
   releaseRemoteSplit: () => void;
   sessionsReady: () => Promise<void>;
   refreshSessions: () => Promise<boolean>;
+  refreshPins: () => Promise<void>;
   boot: () => Promise<void>;
   openChatSearch: () => void;
   switchView: (view: "chats" | "settings") => void;
@@ -47,6 +48,7 @@ interface HarnessOptions {
   items?: unknown[];
   savedCanvas?: boolean;
   welcome?: boolean;
+  permissions?: string[];
   connectionReturn?: boolean;
   slackReturn?: "success" | "expired" | "cancelled" | "wrong-account";
   returnWidget?: string;
@@ -166,7 +168,7 @@ export async function harness(opts: HarnessOptions): Promise<Harness> {
         user: "tester",
         personalScope: "personal:tester",
         org: "test",
-        permissions: [],
+        permissions: opts.permissions ?? [],
         chatSurfaces: [
           { kind: "slack", label: "Slack" },
           { kind: "partner-chat", label: "Community chat" },
@@ -269,6 +271,7 @@ export async function harness(opts: HarnessOptions): Promise<Harness> {
   const conversations = await vite.ssrLoadModule("/src/conversations.ts");
   const split = await vite.ssrLoadModule("/src/split.ts");
   const search = await vite.ssrLoadModule("/src/search.ts");
+  const pins = await vite.ssrLoadModule("/src/app-pins.ts");
   return {
     requests,
     setTranscriptStatus: (status) => {
@@ -287,6 +290,7 @@ export async function harness(opts: HarnessOptions): Promise<Harness> {
     releaseRemoteSplit,
     sessionsReady: sessions.sessionsReady as () => Promise<void>,
     refreshSessions: sessions.refreshSessions as () => Promise<boolean>,
+    refreshPins: pins.refreshPins as () => Promise<void>,
     boot: shell.boot as () => Promise<void>,
     openChatSearch: search.openChatSearch as () => void,
     switchView: shell.switchView as Harness["switchView"],
@@ -309,7 +313,7 @@ export async function harness(opts: HarnessOptions): Promise<Harness> {
       releaseApprovals();
       releaseRuntimeConfig();
       releaseRemoteSplit();
-      for (let drain = 0; drain < 5 && inFlight.size; drain++) {
+      for (let drain = 0; drain === 0 || (drain < 5 && inFlight.size); drain++) {
         await Promise.allSettled(inFlight);
         await new Promise((resolve) => setTimeout(resolve, 0));
       }

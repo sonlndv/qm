@@ -18,12 +18,14 @@ import type { AddressInfo } from "node:net";
 import { createInsecureTestServer } from "../src/api/server.ts";
 import { CAPABILITY_TTL_MS, mintCapabilityToken, verifyCapabilityToken } from "../src/auth/capability-token.ts";
 import { TEST_CAPABILITY_SECRET } from "./support/test-config.ts";
-import { liveRunClaims, liveRunStore } from "./support/live-run.ts";
+import { holdThread, liveRunClaims, liveRunStore } from "./support/live-run.ts";
 import type { ProvisionOptions } from "../src/sandbox/sandbox.ts";
-import { runNowSettled } from "./support/settle.ts";
+import { runNowSettled, settle } from "./support/settle.ts";
+import { encodeRef, serviceCredRef } from "../src/acl/resource-ref.ts";
 import type { DecisionBackend, DecisionRule } from "../src/decisions/decisions.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { resolveCapabilityDestination } from "../src/api/capability-destination.ts";
+import { createMockAgent } from "./support/mock-agent.ts";
 
 const ALICE = "U_ALICE";
 const BOB = "U_BOB";
@@ -211,6 +213,25 @@ test("skills written into a persona show for everyone with a role on it, and nob
   assert.equal(await sees(CAROL), false);
   await built.app.updateOwnedSkill(skill!.id, ALICE, { body: "Check tests last." }, { personAuthority: true });
   assert.equal(await sees(BOB), true);
+  const person = { origin: { kind: "human" as const } };
+  const ask = async (who: string, text: string, as: Partial<TurnRequest> = person, thread = "plain") =>
+    (
+      await built.app.turn({
+        surface: "test",
+        actor: { externalId: who },
+        text,
+        ...as,
+        conversation: { kind: "dm", threadRef: `dm:${who}:${thread}` },
+      })
+    ).reply ?? "";
+  assert.match(await ask(BOB, "!skills"), /review-checklist/);
+  assert.equal(await ask(BOB, "!skill review-checklist"), "Check tests last.");
+  assert.doesNotMatch(await ask(CAROL, "!skills"), /review-checklist/);
+  assert.match(await ask(CAROL, "!skill review-checklist"), /no skill file/);
+  const fire = { surface: "cron", origin: { kind: "automation" as const } };
+  assert.equal(await ask(BOB, "!skill review-checklist", fire, "cron"), "Check tests last.");
+  assert.match(await ask(BOB, "!skill review-checklist", { ...person, botActor: true }, "bot"), /no skill file/);
+  assert.match(await ask(BOB, "!skill review-checklist", { ...fire, botActor: true }, "botcron"), /no skill file/);
 });
 
 test("a persona's page lists its skills and the crons from conversations with it or channels it is pinned in, to people who can see them", async () => {
@@ -294,6 +315,76 @@ test("credentials attached by an owner reach every turn that uses the persona, a
   assert.ok(!(await sysprompt(BOB, dm)).reply.includes(handle));
 });
 
+const ownerOf = (who: string) => ({ scopeId: scopeId("personal", who), role: "owner" as const });
+
+test("what a persona holds reaches the turns that wear it, and only its writers can give it a computer", async () => {
+  const { built, personas, enable, sysprompt, say } = setup();
+  await enable(ALICE);
+  const ada = ok(await personas.create(ALICE, { name: "Ada" }));
+  const home = scopeId("persona", ada.id);
+  const org = scopeId("org", orgId());
+  const credential = { slug: "ada-search", name: "Ada search", secret: "synthetic-key", host: "search.example.com" };
+  await built.serviceCreds.setServiceCredential(org, credential);
+  await built.acl.grant(testTenant, {
+    ownerScopeId: org,
+    ref: encodeRef(serviceCredRef("ada-search")),
+    granteeScopeId: home,
+    permission: "read",
+    grantedBy: ALICE,
+  });
+  const note = { id: "ada-notes", name: "notes.txt", path: "notes.txt", mimetype: "text/plain" };
+  await built.files.put({
+    ...note,
+    ownerScopeId: home,
+    createdBy: ALICE,
+    direction: "in",
+    data: Buffer.from("tag it"),
+  });
+  await enable(BOB);
+  ok(await personas.setAccess(ALICE, ada.id, [ownerOf(ALICE), { scopeId: scopeId("personal", BOB), role: "read" }]));
+  const backend = await built.sandboxResources.defaultBackend();
+  await assert.rejects(built.sandboxResources.create(BOB, home, backend), /permission/);
+  const box = await built.sandboxResources.create(ALICE, home, backend);
+  assert.equal(box.ownerScopeId, home);
+  const dm = { kind: "dm" as const, threadRef: "dm:U_ALICE:org-cred" };
+  const reads = async () => [
+    (await sysprompt(ALICE, dm)).reply.includes("ada-search"),
+    (await say(ALICE, dm, `!read shared/open-persona-${ada.id}/ada-notes/notes.txt`)).includes("tag it"),
+  ];
+  assert.deepEqual(await reads(), [false, false]);
+  ok(await personas.assign(ALICE, (await built.sessions.getByThread(dm.threadRef))!, ada.id));
+  assert.deepEqual(await reads(), [true, true]);
+  const onBox = {
+    command: 'test -n "$AGENT_CREDENTIAL_TOKEN" && echo "lent to ${AGENT_API_URL%%:*}"',
+    credentials: ["ada-search"],
+    sandboxId: box.id,
+  };
+  assert.equal(await say(ALICE, dm, `!execute ${JSON.stringify(onBox)}`), "lent to https");
+});
+
+test("a webhook a persona holds fires wearing the persona", async () => {
+  const { built, personas, enable } = setup();
+  await enable(ALICE);
+  const ada = ok(await personas.create(ALICE, { name: "Ada" }));
+  const hook = await built.app.createWebhook({
+    ownerScopeId: scopeId("persona", ada.id),
+    owner: ALICE,
+    createdBy: ALICE,
+    action: "triage the event",
+    verification: { scheme: "token", secret: "synthetic-hook-token" },
+    destination: { type: "slack", target: "D_ALICE", audienceScopeId: scopeId("personal", ALICE) },
+  });
+  const delivery = { headers: {}, rawBody: "{}", presentedToken: "synthetic-hook-token" };
+  assert.equal((await built.webhookReceiver.deliver(hook.id, delivery)).status, 202);
+  const fired = async () =>
+    (await built.deliveries.pending("slack")).filter((d) => d.provenance?.trigger === "webhook");
+  await settle(async () => (await fired()).length > 0);
+  assert.deepEqual(
+    (await fired()).map((d) => d.destination.persona?.name),
+    ["Ada"],
+  );
+});
+
 test("credentials attached to a persona reach a Slack bot's turns that use it", async () => {
   const { built, personas, enable, sysprompt } = setup();
   const BOT = "U_RELEASEBOT";
@@ -362,7 +453,7 @@ test("every edit that changes a persona is a version anyone with a role can read
       true,
       [
         [3, ALICE, "Answer in limericks.", "emoji"],
-        [2, BOB, "Answer in limericks.", null],
+        [2, BOB, "Answer in limericks.", "emoji"],
       ],
     ],
   );
@@ -375,7 +466,7 @@ test("every edit that changes a persona is a version anyone with a role can read
   assert.equal((await personas.restore(BOB, ada.id, 9)).status, "not_found");
 
   const restored = ok(await personas.restore(BOB, ada.id, 1));
-  assert.deepEqual([restored.version, restored.instructions, restored.icon], [4, "Answer in haiku.", undefined]);
+  assert.deepEqual([restored.version, restored.instructions, restored.icon], [4, "Answer in haiku.", ada.icon]);
   const latest = ok(await personas.versions(ALICE, ada.id, { limit: 1, full: true })).versions[0] as PersonaVersion;
   assert.deepEqual(
     [latest.version, latest.restoredFrom, latest.editedBy, latest.instructions],
@@ -476,7 +567,7 @@ test("what a persona conversation posts carries the persona, so Slack can name i
 
   ok(await personas.assign(ALICE, (await built.sessions.get(opened.sessionId))!, ada.id));
   const claims = await run();
-  assert.deepEqual(claims.destination?.persona, { id: ada.id, name: "Ada" });
+  assert.deepEqual(claims.destination?.persona, { id: ada.id, name: "Ada", icon: ada.icon });
   await built.app.upsertDirectory([{ principalId: BOB, displayName: "Bob", type: "internal" }]);
   const reached = await built.app.reachNow({
     senderId: ALICE,
@@ -486,7 +577,7 @@ test("what a persona conversation posts carries the persona, so Slack can name i
     currentDestination: claims.destination!,
   });
   assert.ok(reached.ok, JSON.stringify(reached));
-  assert.deepEqual(reached.delivery.destination.persona, { id: ada.id, name: "Ada" });
+  assert.deepEqual(reached.delivery.destination.persona, { id: ada.id, name: "Ada", icon: ada.icon });
 
   captured = undefined;
   const cron = await built.app.createCron({
@@ -508,7 +599,7 @@ test("what a persona conversation posts carries the persona, so Slack can name i
     (await built.deliveries.pending("slack"))
       .filter((d) => d.provenance?.trigger === "cron")
       .map((d) => d.destination.persona),
-    [{ id: ada.id, name: "Ada" }],
+    [{ id: ada.id, name: "Ada", icon: ada.icon }],
   );
 });
 
@@ -746,6 +837,44 @@ test("one turn_start call routes a DM to the persona it is addressed to, alongsi
   );
 });
 
+test("a channel's grant follows its members, and a persona's own Slack app answers nobody else", async () => {
+  const { built, personas, enable } = setup();
+  for (const who of [ALICE, BOB, CAROL]) await enable(who);
+  await built.directory.replaceChannels(
+    [{ channelId: "C_LAB", name: "lab", isPrivate: false }],
+    [{ channelId: "C_LAB", principalId: CAROL }],
+  );
+  const ada = ok(await personas.create(ALICE, { name: "Ada" }));
+  const owner = { scopeId: scopeId("personal", ALICE), role: "owner" };
+  ok(await personas.setAccess(ALICE, ada.id, [owner, { scopeId: "channel:C_LAB", role: "read" }]));
+  const author = { id: "U_ADA", account: `persona:${ada.id}`, surface: "slack" as const };
+  const origin = { surfaceOrigin: { author, workspace: "T1", audience: "internal" as const }, personaId: ada.id };
+  const dm = (who: string, extra: Partial<TurnRequest> = {}) => {
+    const conversation = { kind: "dm" as const, threadRef: `dm:D_${who}` };
+    return built.app.turn({
+      surface: "slack",
+      actor: { externalId: who },
+      text: "hi",
+      conversation,
+      ...origin,
+      ...extra,
+    });
+  };
+  assert.equal((await dm(CAROL)).persona?.id, ada.id);
+  assert.equal(await personas.role(CAROL, ada.id), "read");
+  const refused = await dm(BOB);
+  assert.deepEqual([refused.status, refused.refusalKind], ["refused", "persona_access"]);
+  assert.equal(await built.sessions.getByThread(`dm:D_${BOB}`), null);
+  for (const again of [{ botActor: true as const }, { spawned: true }])
+    assert.equal((await dm(BOB, again)).refusalKind, "persona_access");
+  const click = { approval: { requestId: "none", approved: true } };
+  assert.equal((await dm(BOB, click)).refusalKind, "persona_access");
+  const stop = { text: "stop", origin: { kind: "human" as const } };
+  assert.equal((await dm(BOB, stop)).refusalKind, "persona_access");
+  await holdThread(built.runs, `dm:D_${BOB}`);
+  assert.equal((await dm(BOB, stop)).stopped, true);
+});
+
 test("wildcard persona turn_start rule offers only personas the sender can use in that scope", async () => {
   const offered: Record<string, string>[] = [];
   const decisionBackend: DecisionBackend = {
@@ -788,4 +917,111 @@ test("wildcard persona turn_start rule offers only personas the sender can use i
   const bobCh = await sysprompt(BOB, { kind: "channel", channelRef: "C_DYN", threadRef: "channel:C_DYN:t1" });
   assert.deepEqual(offered[2], { keep: "No", p1: "Bea" });
   assert.equal((await built.sessions.get(bobCh.sessionId))?.personaId, bea.id);
+});
+
+function suggesting(reply: () => Promise<string | undefined>) {
+  return setup({ agent: { ...createMockAgent(), oneShot: reply } });
+}
+
+test("a brief suggests a name, description and emoji, and anything the model gets wrong falls back", async () => {
+  let reply = JSON.stringify({ name: "Inbox Triage", description: "Sorts my inbox each morning", emoji: "📥" });
+  const { built, enable } = suggesting(async () => reply);
+  const server = createInsecureTestServer(built.app, testCore(built));
+  server.listen(0);
+  try {
+    const suggest = async (brief: unknown) => {
+      const r = await fetch(`http://localhost:${(server.address() as AddressInfo).port}/v1/personas/suggest`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ principalId: ALICE, brief }),
+      });
+      return [r.status, await r.json()];
+    };
+    const brief = "Summarize my email every morning";
+    assert.equal((await suggest(brief))[0], 404);
+    await enable(ALICE);
+    const icon = (value: string) => ({ kind: "emoji", value });
+    assert.deepEqual(await suggest(brief), [
+      200,
+      { name: "Inbox Triage", description: "Sorts my inbox each morning", icon: icon("📥") },
+    ]);
+    reply = JSON.stringify({ name: "Mailman", emoji: "🤖" });
+    assert.deepEqual(await suggest(brief), [200, { name: "Mailman", description: brief, icon: icon("📬") }]);
+    reply = "Sure! Here you go.";
+    assert.deepEqual(await suggest(brief), [
+      200,
+      { name: "Summarize Email Every", description: brief, icon: icon("📬") },
+    ]);
+    assert.equal((await suggest(" "))[0], 400);
+    assert.equal((await suggest("x".repeat(4001)))[0], 400);
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
+
+test("a draft is routed only to a bot its sender can use, and only with Bots on", async () => {
+  let pick: string | null = "b1";
+  const listings: string[] = [];
+  const { personas, enable } = setup({
+    agent: {
+      ...createMockAgent(),
+      oneShot: async (_system: string, prompt: string) => {
+        listings.push(prompt);
+        return JSON.stringify({ bot: pick });
+      },
+    },
+  });
+  assert.equal(await personas.route(testTenant, ALICE, "book me a flight").then((r) => r.status), "disabled");
+  await enable(ALICE);
+  await enable(BOB);
+  const icon = { kind: "emoji", value: "🧭" };
+  const atlas = ok(await personas.create(ALICE, { name: "Atlas", description: "Books travel", icon }));
+  ok(await personas.create(BOB, { name: "Ledger", description: "Files expenses", icon }));
+  const route = async (draft: unknown) => {
+    const result = await personas.route(testTenant, ALICE, draft);
+    return result.status === "ok" ? result.value.personaId : result.status;
+  };
+  assert.equal(await route("book me a flight"), atlas.id);
+  assert.equal(listings.length, 1);
+  assert.ok(listings[0]!.includes("Atlas: Books travel") && listings[0]!.includes("book me a flight"));
+  assert.ok(!listings[0]!.includes("Ledger"), "another person's bot is never offered");
+  pick = "b2";
+  assert.equal(await route("file my expenses"), null);
+  pick = null;
+  assert.equal(await route("what's the weather"), null);
+  assert.equal(await route(" "), "invalid");
+});
+
+test("a persona created without an icon gets one picked, and a model outage never blocks creation", async () => {
+  let outage = false;
+  const { personas, enable } = suggesting(async () => {
+    if (outage) throw new Error("gateway down");
+    return JSON.stringify({ emoji: "🧭" });
+  });
+  await enable(ALICE);
+  assert.deepEqual(ok(await personas.create(ALICE, { name: "Ada" })).icon, { kind: "emoji", value: "🧭" });
+  const chosen = { kind: "emoji", value: "🎨" } as const;
+  assert.deepEqual(ok(await personas.create(ALICE, { name: "Bea", icon: chosen })).icon, chosen);
+  outage = true;
+  const cal = ok(await personas.create(ALICE, { name: "Cal", description: "Books my meetings" }));
+  assert.deepEqual(cal.icon, { kind: "emoji", value: "📅" });
+});
+
+test("the icon backfill fills only personas that never had an icon, once", async () => {
+  const databaseUrl = testMigratedDatabaseUrl();
+  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "personas-")), databaseUrl }), {
+    agent: { ...createMockAgent(), oneShot: async () => JSON.stringify({ emoji: "🧭" }) },
+  });
+  const personas = built.app.personas!;
+  await built.featureFlags.setEnabled("personas", scopeId("personal", ALICE), true, "admin");
+  const store = createPostgresPersonaStore(databaseUrl);
+  const owner = scopeId("personal", ALICE);
+  const bare = await store.create({ name: "Bare" }, owner, ALICE);
+  const cleared = ok(await personas.create(ALICE, { name: "Cleared" }));
+  ok(await personas.update(ALICE, cleared.id, { icon: null }));
+  assert.equal(await personas.fillMissingIcons(testTenant), 1);
+  assert.equal(await personas.fillMissingIcons(testTenant), 0);
+  assert.deepEqual((await store.get(bare.id))?.icon, { kind: "emoji", value: "🧭" });
+  assert.equal((await store.get(cleared.id))?.icon, undefined);
+  assert.equal(await store.fillIcon(testTenant, bare.id, { kind: "emoji", value: "🎨" }), false);
 });

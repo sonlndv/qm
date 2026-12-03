@@ -4,6 +4,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { randomBytes, randomUUID, createECDH } from "node:crypto";
 import { DELIVERY_MAX_AGE_MS } from "../src/delivery/delivery-store.ts";
 import { createPgPool } from "../src/persistence/pg-pool.ts";
+import { createPostgresMap } from "../src/persistence/durable-map.ts";
+import { createApnsPush, type ApnsDeviceRecord, type ApnsSender } from "../src/notifications/apns.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import { REPLY_RECOVERY_INTERVAL_MS, watchReplyNotices } from "../src/notifications/reply-notifications.ts";
 import { createMemoryEventBus } from "../src/util/event-bus.ts";
@@ -146,8 +148,6 @@ test("/me carries the activity seeds set on the organization, and a rejected wri
   const write = (body: unknown, scope: string = orgScope()) =>
     resource.apply({ body, deps: { config: built.config } } as never, { id: "admin" }, scope);
   assert.deepEqual(await write({ seeds }), { ok: true });
-  assert.deepEqual(await me(cookie), before);
-  await built.featureFlags.setEnabled("company_welcome", orgScope() as ScopeId, true, "test");
   const seeded = await me(cookie);
   assert.deepEqual(seeded.welcome, seeds);
   assert.deepEqual(seeded.suggestedActivities, seeds.activities);
@@ -163,7 +163,6 @@ test("/me carries the activity seeds set on the organization, and a rejected wri
   assert.deepEqual((await me(cookie)).welcome, seeds);
   assert.deepEqual(await write({ seeds: null }), { ok: true });
   assert.equal("welcome" in (await me(cookie)), false);
-  await built.featureFlags.setEnabled("company_welcome", orgScope() as ScopeId, false, "test");
 });
 
 test("/me names another person in the directory as the teammate, skipping the asker, bots and guests", async () => {
@@ -212,17 +211,42 @@ test("a replacement worker delivers after a crash and retires expired subscripti
   const owner = createPgPool(ownerUrl(config.databaseUrl!).toString());
   const boss = poolBoss(() => owner, { migrate: false, supervise: false, schedule: false });
   try {
+    const phones: string[] = [];
+    let apnsOffline = false;
+    const sender: ApnsSender = {
+      async send(notification) {
+        if (apnsOffline) throw new Error("APNs offline");
+        phones.push(notification.deviceToken);
+        return { notification, statusCode: 200, headers: {} };
+      },
+    };
+    const apns = createApnsPush({
+      devices: createPostgresMap<ApnsDeviceRecord>(pool, "apns_devices", ["principalId"]),
+      key: { keyId: "KEY123", teamId: "TEAM456", privateKey: "unused" },
+      senders: { development: sender, production: sender },
+    });
     const at = await serve({ webPush: push });
+    const both = await serve({ webPush: push, apns });
     const person = "push@example.com";
     const headers = {
       cookie: browserSessionCookie(person),
       origin: "https://qm.test",
       "content-type": "application/json",
     };
+    const registerPhone = (token: string, cookie = headers.cookie) =>
+      fetch(both + "/api/push/device", {
+        method: "PUT",
+        headers: { ...headers, cookie },
+        body: JSON.stringify({ token, topic: "org.example.qm", environment: "production" }),
+      });
+    assert.deepEqual((await me(headers.cookie, both)).permissions, []);
+    assert.equal((await registerPhone("aaaa")).status, 404);
     assert.deepEqual((await me(headers.cookie, at)).permissions, []);
     await built.featureFlags.setEnabled("web_notifications", scopeId("personal", person), true, "test");
     assert.deepEqual((await me(headers.cookie)).permissions, ["notifications"]);
     assert.deepEqual((await me(headers.cookie, at)).permissions, ["notifications", "web_push"]);
+    assert.deepEqual((await me(headers.cookie, both)).permissions, ["notifications", "web_push", "push"]);
+    assert.equal((await registerPhone("aaaa", browserSessionCookie("Push@example.com"))).status, 200);
     const [fromRoute, fromOtherCore] = await Promise.all([
       fetch(at + "/api/push/key", { headers }).then((r) => r.json()),
       createWebPush(pool, key, "https://qm.test").publicKey(testTenant),
@@ -249,7 +273,10 @@ test("a replacement worker delivers after a crash and retires expired subscripti
     assert.equal(register.status, 200, await register.text());
     assert.deepEqual(await status(), { subscribed: true });
     assert.deepEqual(await status(browserSessionCookie("other")), { subscribed: false });
-    for (const rotated of [{ ...keys, auth: randomBytes(16).toString("base64url") }, { ...keys, p256dh: fromOtherCore }]) {
+    for (const rotated of [
+      { ...keys, auth: randomBytes(16).toString("base64url") },
+      { ...keys, p256dh: fromOtherCore },
+    ]) {
       assert.deepEqual(await status(headers.cookie, rotated), { subscribed: false });
     }
     const sessions = createPostgresSessionStore(config.databaseUrl!, { now: () => Date.now() - 365 * 86_400_000 });
@@ -265,19 +292,45 @@ test("a replacement worker delivers after a crash and retires expired subscripti
     await reply();
     await built.featureFlags.setEnabled("web_notifications", personalScope("other"), true, "test");
     await push.save(testTenant, "other", { endpoint: endpoint + "/other", keys });
+    await built.featureFlags.setEnabled("web_notifications", personalScope("desktop"), true, "test");
+    assert.equal((await registerPhone("dddd", browserSessionCookie("desktop"))).status, 200);
     const bus = createMemoryEventBus<SessionStateEvent>("test");
     const shown: string[] = [];
     bus.subscribe((event) => void shown.push(...(event.participants ?? [])));
+    const liveClaims: Promise<void>[] = [];
     const notices = watchReplyNotices({
       sessions,
-      bus,
+      bus: {
+        ...bus,
+        subscribe: (listener) =>
+          bus.subscribe((event, tenant) => {
+            const work = listener(event, tenant);
+            if (work) liveClaims.push(work);
+            return work;
+          }),
+      },
       notifiable: async () => [person, "desktop"],
       enqueuePush: push.enqueue,
+      send: apns.send,
     });
     const recover = () => notices.recover(testTenant, async () => new Set());
+    const live = () => {
+      bus.emit({
+        tenantId: testTenant.id,
+        sessionId: session.id,
+        threadRef: session.threadRef,
+        state: "idle",
+        at: Date.now(),
+      });
+      return Promise.all(liveClaims.splice(0));
+    };
     await push.work(built.featureFlags);
     await recover();
     assert.deepEqual(shown, ["desktop"]);
+    assert.deepEqual(phones, []);
+    await live();
+    await live();
+    assert.deepEqual(phones.toSorted(), ["aaaa", "dddd"]);
     await installCronQueue(ownerUrl(config.databaseUrl!).toString());
     await grantAppRole(owner.q, APP_ROLE, "pgboss");
     await push.work(built.featureFlags);
@@ -295,6 +348,17 @@ test("a replacement worker delivers after a crash and retires expired subscripti
     await recover();
     assert.deepEqual(shown, ["desktop", person]);
     assert.deepEqual(await claim(), []);
+    assert.deepEqual(phones.toSorted(), ["aaaa", "dddd"]);
+    const fired = await sessions.getOrCreateByThread("web:push:fired", "dm", personalScope(person), undefined, "web", {
+      fireAndForget: true,
+    });
+    await sessions.addParticipant(fired.id, person);
+    await sessions.appendDelivery(
+      { sessionId: fired.id, turnId: randomUUID() },
+      { kind: "AgentMessage", text: "done" },
+    );
+    await sessions.claimReplyNotifications(testTenant, fired.id, [person], push.enqueue);
+    await sessions.updateParticipantView(fired.id, person, { archived: true });
     await owner.q("INSERT INTO tenants DEFAULT VALUES");
     const pauseTenant = () =>
       owner.q(`UPDATE tenants SET settings = settings || '{"serving":false}' WHERE id = $1`, [testTenant.id]);
@@ -306,9 +370,13 @@ test("a replacement worker delivers after a crash and retires expired subscripti
     const pending = () => boss.findJobs<{ deadline: number }>(queue, { queued: true });
     await settle(async () => {
       const jobs = await boss.findJobs(queue);
-      return jobs.every((job) => job.state === "completed" || job.state === "retry") && jobs.some((job) => job.state === "retry");
+      return (
+        jobs.every((job) => job.state === "completed" || job.state === "retry") &&
+        jobs.some((job) => job.state === "retry")
+      );
     });
     assert.equal((await boss.findJobs(queue, { data: { person: "other" } }))[0]?.state, "completed");
+    assert.equal((await boss.findJobs(queue, { data: { sessionId: fired.id } }))[0]?.state, "completed");
     const [paused] = await pending();
     assert.ok(paused && paused.startAfter.getTime() > Date.now());
     assert.equal(paused.state, "retry");
@@ -352,7 +420,10 @@ test("a replacement worker delivers after a crash and retires expired subscripti
     await reply();
     await claim();
     await reply();
-    await claim();
+    apnsOffline = true;
+    await live();
+    assert.ok(errors.mock.calls.some((call) => String(call.arguments[0]).includes("APNs offline")));
+    assert.deepEqual(shown.sort(), ["desktop", "desktop", person, person]);
     await worker.work(built.featureFlags);
     await settle(async () => errors.mock.calls.some((c) => String(c.arguments[0]).includes("BadJwtToken")));
     const error = String(errors.mock.calls.at(-1)?.arguments[0]);

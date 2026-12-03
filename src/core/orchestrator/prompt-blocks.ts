@@ -9,6 +9,7 @@ import { IO_SATURATED_FULL60, type LoadSample } from "../../sandbox/load-probe.t
 import type { Item } from "../../sessions/items.ts";
 import type { Cron, Monitor, Webhook } from "../../triggers/types.ts";
 import type { DirectoryMember } from "../../directory/directory-store.ts";
+import { samePerson } from "../../directory/person.ts";
 import type { PersistedSoulRevision } from "../../resolution/config-store.ts";
 
 const memberLabel = (m: { principalId: string; displayName: string; slackId?: string }): string =>
@@ -35,30 +36,75 @@ export function renderSandboxProviders(
 interface RosterSnapshot {
   roster: Array<{ id: string; name: string }>;
   sessionId: string;
+  screened?: string[];
+}
+
+export function previousRoster(history: readonly Item[]): RosterSnapshot | undefined {
+  return retainedSnapshot(history, rosterOf).previous;
+}
+
+function rosterChanges<M extends { principalId: string }>(roster: readonly M[], previous: RosterSnapshot) {
+  const before = new Set(previous.roster.map((o) => o.id));
+  const current = new Set(roster.map((m) => m.principalId));
+  return {
+    joined: roster.filter((m) => !before.has(m.principalId)),
+    left: previous.roster.filter((o) => !current.has(o.id)),
+  };
+}
+
+function screenedNames(previous: RosterSnapshot | undefined): Map<string, string> {
+  const screened = new Set(previous?.screened);
+  return new Map((previous?.roster ?? []).filter((o) => screened.has(o.id)).map((o) => [o.id, o.name]));
+}
+
+export function peopleToScreen(
+  actorId: string,
+  roster: readonly DirectoryMember[] | undefined,
+  previous: RosterSnapshot | undefined,
+  owners: ReadonlyArray<{ id: string; name?: string }>,
+): Array<{ id: string; name: string }> {
+  const screened = screenedNames(previous);
+  const { joined, left } = roster && previous ? rosterChanges(roster, previous) : { joined: [], left: [] };
+  return [
+    ...[...rosterShown(roster ?? []), ...joined].map((m) => ({ id: m.principalId, name: m.displayName })),
+    ...left,
+    ...owners,
+  ].flatMap(({ id, name }) =>
+    name?.trim() && !samePerson(id, actorId) && screened.get(id) !== name ? [{ id, name }] : [],
+  );
+}
+
+export function screenedRoster(
+  roster: readonly DirectoryMember[] | undefined,
+  previous: RosterSnapshot | undefined,
+  screenedNow: ReadonlyArray<{ id: string; name: string }>,
+): string[] {
+  const current = new Map(roster?.map((m) => [m.principalId, m.displayName]));
+  const screened = [...screenedNames(previous), ...screenedNow.map((p) => [p.id, p.name] as const)];
+  return [...new Set(screened.filter(([id, name]) => current.get(id) === name).map(([id]) => id))].sort();
 }
 
 export function membershipEvent(
   current: ReadonlyArray<{ principalId: string; displayName: string; slackId?: string }> | undefined,
   history: readonly Item[],
   sessionId: string,
+  screened: readonly string[],
 ): { text: string; record?: RosterSnapshot } {
   if (!current) return { text: "" };
   const roster = current
     .map((m) => ({ id: m.principalId, name: m.displayName }))
     .sort((a, b) => a.id.localeCompare(b.id));
-  const { previous } = retainedSnapshot(history, rosterOf);
-  if (!previous) return { text: "", record: { roster, sessionId } };
-  const absentFrom = (list: RosterSnapshot["roster"], id: string) => !list.some((o) => o.id === id);
-  const joined = current
-    .filter((m) => absentFrom(previous.roster, m.principalId))
-    .toSorted((a, b) => a.principalId.localeCompare(b.principalId))
-    .map(memberLabel);
-  const left = previous.roster.filter((m) => absentFrom(roster, m.id)).map((m) => m.name);
+  const record = { roster, sessionId, ...(screened.length ? { screened: [...screened] } : {}) };
+  const previous = previousRoster(history);
+  if (!previous) return { text: "", record };
+  const changes = rosterChanges(current, previous);
+  const joined = changes.joined.toSorted((a, b) => a.principalId.localeCompare(b.principalId)).map(memberLabel);
+  const left = changes.left.map((m) => m.name);
   const parts = [
     joined.length ? `Joined: ${joined.join(", ")}.` : "",
     left.length ? `Left: ${left.join(", ")}.` : "",
   ].filter(Boolean);
-  return { text: parts.join(" "), record: { roster, sessionId } };
+  return { text: parts.join(" "), record };
 }
 
 function rosterOf(item: Item): RosterSnapshot | undefined {
@@ -149,12 +195,30 @@ const CLIENT_LINES: Record<ClientSurface, string> = {
   ios: "Sent from the QM iOS app.",
 };
 
-export function renderGatewayContext(
-  surface: string | undefined,
-  ctx?: GatewayContext,
-  dmWith?: string,
-  client?: ClientSurface,
-): string {
+interface ClientSurfaceSnapshot {
+  client: ClientSurface;
+  sessionId: string;
+}
+
+export function clientSurfaceEvent(
+  client: ClientSurface | undefined,
+  history: readonly Item[],
+  sessionId: string,
+): { text: string; record?: ClientSurfaceSnapshot } {
+  if (!client) return { text: "" };
+  const { previous } = retainedSnapshot(history, clientSurfaceOf);
+  if (previous?.client === client) return { text: "" };
+  return { text: CLIENT_LINES[client], record: { client, sessionId } };
+}
+
+function clientSurfaceOf(item: Item): ClientSurfaceSnapshot | undefined {
+  const snapshot = item.body.clientSurface as Partial<ClientSurfaceSnapshot> | undefined;
+  return snapshot?.client && snapshot.client in CLIENT_LINES && typeof snapshot.sessionId === "string"
+    ? (snapshot as ClientSurfaceSnapshot)
+    : undefined;
+}
+
+export function renderGatewayContext(surface: string | undefined, ctx?: GatewayContext, dmWith?: string): string {
   const gateway = (surface ?? "").trim();
   const { location } = shownPlace(surface, ctx, dmWith !== undefined);
   const details = trimmedEntries({ ...ctx?.hostIds, ...ctx?.details });
@@ -167,7 +231,6 @@ export function renderGatewayContext(
   else if (place && location) lines.push(`${place}, in ${location}.`);
   else if (place) lines.push(`${place} conversation.`);
   else if (location) lines.push(`In ${location}.`);
-  if (client) lines.push(CLIENT_LINES[client]);
   if (details.length) {
     lines.push("Identifiers for this conversation (use these if you need to act on it directly):");
     for (const [k, v] of details) lines.push(`- ${k}: ${v}`);
@@ -188,9 +251,11 @@ export function environmentNote(text: string): string {
   return `<environment>\n${text.trim()}\n</environment>`;
 }
 
-export function senderNote(name: string | undefined): string {
+export function senderNote(name: string | undefined, messageId?: string): string {
   const n = name?.trim();
-  return n ? `This message is from @${n}.` : "";
+  return [n ? `This message is from @${n}.` : "", messageId ? `QM message id: ${messageId}.` : ""]
+    .filter(Boolean)
+    .join(" ");
 }
 
 export function deliveryMenu(candidates: CandidateDestination[], defaultKey: string | undefined): string {
@@ -310,10 +375,13 @@ export function renderStandingObligations(crons: Cron[], webhooks: Webhook[], mo
 }
 
 const ROSTER_CAP = 20;
+function rosterShown(members: readonly DirectoryMember[]): DirectoryMember[] {
+  return members.toSorted((a, b) => a.principalId.localeCompare(b.principalId)).slice(0, ROSTER_CAP);
+}
+
 export function renderConversationRoster(members: DirectoryMember[]): string | null {
   if (members.length === 0) return null;
-  const shown = members.toSorted((a, b) => a.principalId.localeCompare(b.principalId)).slice(0, ROSTER_CAP);
-  const lines = shown.map((m) => `- ${memberLabel(m)}`);
+  const lines = rosterShown(members).map((m) => `- ${memberLabel(m)}`);
   const more = members.length > ROSTER_CAP ? `\n…and ${members.length - ROSTER_CAP} more in this conversation.` : "";
   return (
     [
@@ -332,6 +400,7 @@ export function currentTimeBlock(timezone: string, nowMs: number): string {
 const SYSTEM_CONTEXT_ORDER = [
   "Where you are",
   "Ephemeral session",
+  "Fire-and-forget session",
   "Project home channel",
   "Where scheduled tasks post",
   "Who's in this conversation",

@@ -2,6 +2,7 @@ export const WEB_VIEWS = [
   "chats",
   "inbox",
   "calendar",
+  "app",
   "contexts",
   "webhooks",
   "crons",
@@ -31,15 +32,17 @@ export function contextPath(scopeId: string) {
   return `/contexts?scope=${encodeURIComponent(scopeId)}`;
 }
 
+export function decodeWebSegment(segment: string) {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
+}
+
 export function webPathSegments(pathname: string) {
   const relative = pathname.startsWith("/") ? pathname.slice(1) : pathname;
-  return relative.split("/").map((segment) => {
-    try {
-      return decodeURIComponent(segment);
-    } catch {
-      return null;
-    }
-  });
+  return relative.split("/").map(decodeWebSegment);
 }
 
 export function classifyWebPath({ pathname, searchParams }: URL, brokerPaths: readonly string[]) {

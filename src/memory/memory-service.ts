@@ -1,6 +1,7 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { McpRemoteTool } from "../mcp/mcp-client.ts";
 import { ownPrivateConversation } from "../directory/person.ts";
+import type { Tenant } from "../tenants/context.ts";
 import type { ScopeId } from "../types.ts";
 import type { MemoryDisclosure } from "./disclosure.ts";
 import {
@@ -44,6 +45,7 @@ export interface MemoryRecallContext extends MemoryOutcomeSink {
   audienceScopeId?: ScopeId;
   sessionId?: string;
   maxChars?: number;
+  startedAt?: number;
 }
 
 export interface MemoryCaptureContext extends MemoryCaptureMetadata, MemoryOutcomeSink {
@@ -65,6 +67,25 @@ export interface MemoryEdit {
   id: string;
   text: string;
 }
+
+export interface RoomNotesInput {
+  tenant: Tenant;
+  scopes: readonly ScopeId[];
+  allowed: readonly ScopeId[];
+  query: string;
+  priorIds: readonly string[];
+  sessionId?: string;
+  limit?: number;
+  readScope?: ScopeId;
+}
+
+export interface RoomNoteRow {
+  scope: ScopeId;
+  fact: MemoryFact;
+  matched: boolean;
+}
+
+export type NotebookRead = { facts: MemoryFact[] } | { content: string };
 
 export interface MemoryAuthority {
   actorId: string;
@@ -108,19 +129,22 @@ interface MemoryReader {
 export interface BoundBrain {
   id: string;
   label: string;
+  endpoint: string;
+  timeoutMs: number;
   tools: McpRemoteTool[];
 }
 
 export interface MemoryService {
   attestActor?: boolean;
-  lookupTools?(scopeId: ScopeId, reader: MemoryReader): Promise<McpRemoteTool[]>;
+  brain?: Pick<BoundBrain, "endpoint" | "timeoutMs">;
+  lookupTools?(scopeId: ScopeId, reader: MemoryReader, listing: { allowStale: boolean }): Promise<McpRemoteTool[]>;
   brains?(scopeId: ScopeId, reader: MemoryReader): Promise<BoundBrain[]>;
   lookup?(
     scopeId: ScopeId,
     tool: string,
     args: Record<string, unknown>,
     by: MemoryAuthority | undefined,
-    context?: { audienceScopeId?: ScopeId; startedAt?: number },
+    context?: { audienceScopeId?: ScopeId; startedAt?: number; signal?: AbortSignal; allowStale?: boolean },
   ): Promise<CallToolResult>;
   withDisclosure?(access: MemoryDisclosure): MemoryService;
   recall(scopeId: ScopeId, context?: MemoryRecallContext): Promise<MemoryCandidate[]>;
@@ -133,10 +157,18 @@ export interface MemoryService {
   ): Promise<number>;
   query(scopeId: ScopeId, q: string, limit?: number, context?: MemoryRecallContext): Promise<MemoryCandidate[]>;
   read(scopeId: ScopeId): Promise<string>;
+  readNotebook?(scopeId: ScopeId): Promise<NotebookRead>;
   facts?(scopeId: ScopeId): Promise<MemoryFact[]>;
+  roomNotes?(input: RoomNotesInput, context?: MemoryRecallContext): Promise<RoomNoteRow[]>;
   edit?(scopeId: ScopeId, edits: MemoryEdit[], by?: MemoryAuthority, context?: MemoryCaptureMetadata): Promise<void>;
   delete?(scopeId: ScopeId, ids: string[], by?: MemoryAuthority, context?: MemoryForgetContext): Promise<void>;
   metadata?(): Promise<Map<ScopeId, { bytes: number; updatedAt?: number }>>;
+}
+
+export async function readMemoryNotebook(memory: MemoryService, scopeId: ScopeId): Promise<NotebookRead> {
+  if (memory.readNotebook) return memory.readNotebook(scopeId);
+  if (memory.facts) return { facts: await memory.facts(scopeId) };
+  return { content: await memory.read(scopeId) };
 }
 
 export function queryFacts(

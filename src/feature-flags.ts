@@ -12,10 +12,16 @@ export const FEATURES = {
     label: "Bots",
     hint: "Lets the selected people create, share and chat with bots: reusable agents with their own instructions, skills and credentials.",
   },
+  fire_and_forget: {
+    label: "Fire and forget (experimental)",
+    personalOnly: true,
+    hint: "Lets the selected people send a request from the web app and walk away: Cmd+Enter in a new chat, Cmd-click New session, or Fire and forget in the new-chat menu. The session runs without asking them and stays out of their sidebar; it comes back only if it messages them or needs an approval, and a finished one stays under Archived. Turning it on or off applies on their next page load.",
+  },
   inbox_loops: { label: "Inbox Loops" },
-  company_welcome: {
-    label: "Company welcome",
-    hint: "Shows the selected people their organization's activity seeds: the seeded welcome screen and the company's starting suggestions. Seeds can be stored while this is off.",
+  pinned_apps: {
+    label: "Pinned apps",
+    personalOnly: true,
+    hint: "Lets the selected people pin up to two apps to the top of their web sidebar and open them inside QM. With Inbox Loops also on, their Calendar app is pinned once by default. Applies on their next page load.",
   },
   next_prompt_suggestions: {
     label: "Next-message suggestions (experimental)",
@@ -43,7 +49,7 @@ export const FEATURES = {
   web_notifications: {
     label: "Reply notifications (experimental)",
     personalOnly: true,
-    hint: "Offers the selected people notifications for replies in web conversations they aren't viewing: in the desktop app, and through Web Push in browsers and installed phone apps. Browser push needs an https PUBLIC_WEB_URL. Turning it off stops their notifications at the next reply; the prompt and setting disappear on their next page load.",
+    hint: "Offers the selected people notifications for replies in web conversations they aren't viewing: in the desktop and iPhone apps, and through Web Push in browsers and installed web apps. Browser push needs an https PUBLIC_WEB_URL. Turning it off stops their notifications at the next reply; the prompt and setting disappear on their next page load.",
   },
 } as const satisfies Record<string, { label: string; personalOnly?: boolean; hint?: string }>;
 export type FeatureName = keyof typeof FEATURES;

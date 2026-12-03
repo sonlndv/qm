@@ -183,7 +183,7 @@ export interface OrchestratorDeps {
   deliveries: DeliveryStore;
   directory: DirectoryStore;
   projects?: Pick<ProjectStore, "recognizes" | "name">;
-  personas?: Pick<PersonaService, "forTurn" | "startOnDefaultModel" | "adopt">;
+  personas?: Pick<PersonaService, "forTurn" | "startOnDefaultModel" | "adopt" | "summaries">;
   isCurrentSharedScopeMember?: IsCurrentSharedScopeMember;
   currentScopeMembers?: import("../../resolution/scope-membership.ts").CurrentScopeMembers;
   managedGroups?: Pick<ManagedGroupDirectory, "recognizes" | "members" | "version" | "withVersion" | "slackChannel">;
@@ -215,7 +215,7 @@ export interface Orchestrator {
     verifiedSwarm?: boolean;
   }): Promise<"allow" | "block" | "unscreened">;
   regenerateTitle(sessionId: string, principalId: string, personal?: boolean): Promise<{ title: string | null } | null>;
-  suggestNextPrompt(sessionId: string, principalId: string): Promise<NextPromptSuggestion | null>;
+  suggestNextPrompt(tenant: Tenant, sessionId: string, principalId: string): Promise<NextPromptSuggestion | null>;
 }
 
 interface NextPromptSuggestion {

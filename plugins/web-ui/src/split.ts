@@ -55,6 +55,7 @@ import { paneKindByKey, paneKindEntry } from "./pane-kinds";
 import { focusComposerOnPaneClick, focusPaneComposer, preservingFocus } from "./pane-focus";
 import { tip } from "./tooltip";
 import { personaName, sessionPersonaChip } from "./personas";
+import { fireAndForgetMark } from "./fire-and-forget";
 import { icon } from "./icons";
 import { contextsState, scopeTitle } from "./contexts";
 import type { DensityTier } from "./density";
@@ -689,9 +690,21 @@ export function canvasToast(msg: string): void {
   drawToast();
 }
 
+function floatingToastLayer(): HTMLElement {
+  let layer = document.querySelector<HTMLElement>(".split-toast-layer.floating");
+  if (!layer) {
+    layer = document.createElement("div");
+    layer.className = "split-toast-layer floating";
+    document.body.appendChild(layer);
+  }
+  return layer;
+}
+
 function drawToast(): void {
-  if (!toastEl) return;
-  render(toastMsg ? html`<div class="split-toast" role="status">${toastMsg}</div>` : nothing, toastEl);
+  const host = toastEl?.offsetParent ? toastEl : floatingToastLayer();
+  for (const layer of [toastEl, document.querySelector<HTMLElement>(".split-toast-layer.floating")])
+    if (layer && layer !== host) render(nothing, layer);
+  render(toastMsg ? html`<div class="split-toast" role="status">${toastMsg}</div>` : nothing, host);
 }
 
 export function beginSessionDrag(s: CoreSession): void {
@@ -828,7 +841,7 @@ function computeHeaderSignature(): string {
       const parent = session?.parentSessionId
         ? sessionsState.list.find((row) => row.id === session.parentSessionId)
         : undefined;
-      return `${p.id}|${session?.id ?? ""}|${paneCrumb(p) ?? ""}|${paneTitle(p)}|${paneIsWorking(p)}|${paneAwaitsInput(p)}|${paneBackground(p)?.label ?? ""}|${paneKindBadge(p)}|${session?.parentSessionId ?? ""}|${parent?.title ?? ""}|${session?.personaId ? personaName(session.personaId) : ""}|${paneHeaderExtraKey(session?.id)}`;
+      return `${p.id}|${session?.id ?? ""}|${paneCrumb(p) ?? ""}|${paneTitle(p)}|${paneIsWorking(p)}|${paneAwaitsInput(p)}|${paneBackground(p)?.label ?? ""}|${paneKindBadge(p)}|${session?.parentSessionId ?? ""}|${parent?.title ?? ""}|${session?.personaId ? personaName(session.personaId) : ""}|${session?.fireAndForget ? "fire" : ""}|${paneHeaderExtraKey(session?.id)}`;
     })
     .join("~");
 }
@@ -1269,6 +1282,7 @@ class PaneTab implements ITabRenderer {
         }
         <span class="split-pane-title-text" dir="auto">${title}</span>
         ${paneHeaderExtra(paneSession(panel)?.id) ?? sessionPersonaChip(paneSession(panel))}
+        ${paneSession(panel)?.fireAndForget ? fireAndForgetMark() : nothing}
         ${
           background
             ? html`<span class="bg-chip" aria-label=${background.label} ${tip(background.label)}

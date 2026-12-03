@@ -1,4 +1,5 @@
 import type { Principal } from "../types.ts";
+import type { CapabilityClaims } from "../auth/capability-token.ts";
 
 const SEARCH_DEFAULT_LIMIT = 20;
 const SEARCH_MAX_LIMIT = 100;
@@ -22,19 +23,16 @@ export interface SearchRequest {
   limit: number;
   botActor?: boolean;
   ownScopeBotWork?: boolean;
+  capability?: CapabilityClaims;
 }
 export interface SearchBackend {
   name: string;
   search(request: SearchRequest): Promise<BackendSearchHit[]>;
 }
 export interface CoreSearch {
-  search(input: {
-    query: string;
-    principals: readonly Principal[];
-    limit?: number;
-    botActor?: boolean;
-    ownScopeBotWork?: boolean;
-  }): Promise<{ hits: SearchHit[]; failedBackends: string[] }>;
+  search(
+    input: Omit<SearchRequest, "limit"> & { limit?: number },
+  ): Promise<{ hits: SearchHit[]; failedBackends: string[] }>;
 }
 function canonicalPrincipals(principals: readonly Principal[]): Principal[] {
   const unique = new Map<string, Principal>();
@@ -64,7 +62,8 @@ export function createCoreSearch(
     async search(input) {
       const query = input.query.trim();
       const principals = canonicalPrincipals(input.principals);
-      if (!query || !principals.length) return { hits: [], failedBackends: [] };
+      if (!query || !principals.length || principals.some((p) => p.type !== "internal"))
+        return { hits: [], failedBackends: [] };
       const limit = searchLimit(input.limit);
       const settled = await Promise.allSettled(
         backends.map((backend) => backend.search({ ...input, query, principals, limit })),

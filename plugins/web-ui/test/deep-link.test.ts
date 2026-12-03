@@ -1,6 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { deepLinkPath, fileLinkTarget, parseDeepLink, sessionLink, sessionLinkTarget } from "../src/deep-link.ts";
+import {
+  deepLinkPath,
+  fileLinkTarget,
+  hashTarget,
+  parseDeepLink,
+  sessionLink,
+  sessionLinkTarget,
+} from "../src/deep-link.ts";
 
 test("chats view with an active session is addressed by /s/<id>", () => {
   assert.equal(deepLinkPath("", "chats", "abc-123"), "/s/abc-123");
@@ -85,6 +92,14 @@ test("legacy connectors links resolve to the keychain view", () => {
   assert.deepEqual(parseDeepLink("", "/", "?view=connectors"), { view: "keychain", session: null, item: null });
 });
 
+test("a keychain row is addressed by /keychain/<id> or #<id>", () => {
+  assert.deepEqual(parseDeepLink("", "/keychain/doordash", ""), { view: "keychain", session: null, item: "doordash" });
+  assert.equal(hashTarget("#cred%201"), "cred 1");
+  assert.equal(hashTarget(""), null);
+  assert.equal(hashTarget("#a%2Fb"), "a/b");
+  assert.equal(hashTarget("#%ZZ"), null);
+});
+
 test("a cron is addressed by /crons/<id>", () => {
   assert.equal(deepLinkPath("", "crons", null, null, "abc 1"), "/crons/abc%201");
   assert.deepEqual(parseDeepLink("", "/crons/abc%201", ""), { view: "crons", session: null, item: "abc 1" });
@@ -145,4 +160,10 @@ test("in-app file links resolve to the file id", () => {
   assert.equal(fileLinkTarget(`${origin}/files`, origin, ""), null);
   assert.equal(fileLinkTarget(`${origin}/s/abc?file=doc1`, origin, ""), null);
   assert.equal(fileLinkTarget("https://elsewhere.example.com/files?file=doc1", origin, ""), null);
+});
+
+test("bot manage deep link round-trips through deepLinkPath and parseDeepLink", () => {
+  const path = deepLinkPath("", "personas", null, null, "p-ada", "manage");
+  assert.equal(path, "/bots/p-ada/manage");
+  assert.deepEqual(parseDeepLink("", path, ""), { view: "personas", session: null, item: "p-ada", sub: "manage" });
 });

@@ -1,4 +1,5 @@
 import { WEB_VIEWS } from "../../chassis/src/web-pages.ts";
+import type { PersonaView } from "./bot-types";
 import type { ActivitySeeds, SuggestedActivity } from "../../chassis/src/suggested-activities.ts";
 
 export type AuthMode = "portal" | "dev";
@@ -41,6 +42,10 @@ export const appState = {
   mainEl: null as HTMLElement | null,
 };
 
+export function freshThreadRef(): string {
+  return `web:${appState.me?.user ?? "anon"}:${crypto.randomUUID()}`;
+}
+
 export function can(key: string): boolean {
   return appState.me?.permissions?.includes(key) === true;
 }
@@ -48,7 +53,8 @@ export function can(key: string): boolean {
 export function canView(view: View): boolean {
   if (view === "loops") return can("loops");
   if (view === "inbox" || view === "calendar") return can("inbox");
+  if (view === "app") return can("pinned_apps");
   return true;
 }
 
-export const hasWelcomeScreen = (me: Me | null | undefined): boolean => Boolean(me?.welcome);
+export const personasState = { enabled: false, list: [] as PersonaView[] };

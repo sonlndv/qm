@@ -140,6 +140,10 @@ async function verifyCapability(
     sendJson(res, 401, { error: "unauthorized", message: "invalid or expired capability token" });
     return null;
   }
+  if (!tenant || capability.tenant !== tenant.id) {
+    sendJson(res, 401, { error: "unauthorized", message: "capability token does not belong to this tenant" });
+    return null;
+  }
   if (
     capability.externalSlack &&
     !(
@@ -201,9 +205,11 @@ async function gate(
   pathname: string,
   url: URL,
   raw: string,
-  route: Pick<Route, "auth" | "actor" | "admin" | "allowedInStrict" | "browser"> | undefined,
+  route:
+    Pick<Route, "auth" | "actor" | "admin" | "allowedInStrict" | "internalAudience" | "browser" | "tenant"> | undefined,
   params: Record<string, string>,
   tenant: Tenant | undefined,
+  boot: string | undefined,
 ): Promise<GateResult | null> {
   const routeAuth = route?.auth;
   const { deps, secret, auth, requirePortalIdentity, allowUnsignedSourceAuth } = wiring;
@@ -271,6 +277,13 @@ async function gate(
     sendJson(res, 403, { error: "ephemeral_read_only", message: "Ephemeral sessions cannot write durable state" });
     return null;
   }
+  if (capability && route.internalAudience && !(await wiring.app.roomAudience(capability)).internalRoom) {
+    sendJson(res, 403, {
+      error: "internal_audience_required",
+      message: "this operation requires an all-internal conversation",
+    });
+    return null;
+  }
   if (
     capability &&
     !requiredAud &&
@@ -301,7 +314,13 @@ async function gate(
       actor = signedIn;
       const release = await deps.web?.shell.release();
       if (release) res.setHeader("x-qm-release", release);
-    } else actor = token && psecret ? await verifyPortalIdentity(token, psecret, Date.now()) : null;
+    } else {
+      actor = token && psecret ? await verifyPortalIdentity(token, psecret, Date.now()) : null;
+      if (actor && route?.tenant !== "none" && (actor.t ?? boot) !== tenant?.id) {
+        sendJson(res, 401, { error: "unauthorized", message: "portal identity does not belong to this tenant" });
+        return null;
+      }
+    }
     if (actor && deps.identity) {
       const identity = deps.identity;
       const verified = ({ p, imp, authenticatedAs }: PortalIdentity) =>
@@ -357,9 +376,18 @@ function assertedActorValues(field: string, url: URL, body: unknown): unknown[] 
   return body && typeof body === "object" && Object.hasOwn(body, name) ? [(body as Record<string, unknown>)[name]] : [];
 }
 
-const requestTenants = new WeakMap<IncomingMessage, Tenant>();
+const requestTenants = new WeakMap<IncomingMessage, { tenant?: Tenant; boot?: string }>();
 
-const SCOPE_KEYS = new Set(["scope", "scopeId", "scopeIds", "toScope", "grantees", "granteeScopeId", "ownerScopeId"]);
+const SCOPE_KEYS = new Set([
+  "scope",
+  "scopeId",
+  "scopeIds",
+  "toScope",
+  "grantees",
+  "granteeScopeId",
+  "ownerScopeId",
+  "createdInScope",
+]);
 
 function canonicalScopes(value: unknown, scoped = false): unknown {
   if (typeof value === "string") return scoped ? canonicalScopeId(value as ScopeId) : value;
@@ -386,7 +414,7 @@ function requestUrl(req: IncomingMessage): URL {
 }
 
 function baseCtx(req: IncomingMessage, res: ServerResponse, wiring: Wiring, url = requestUrl(req)): BaseCtx {
-  const tenant = requestTenants.get(req);
+  const bound = requestTenants.get(req);
   return {
     req,
     res,
@@ -395,7 +423,8 @@ function baseCtx(req: IncomingMessage, res: ServerResponse, wiring: Wiring, url 
     pathname: url.pathname,
     method: req.method ?? "GET",
     params: {},
-    ...(tenant ? { tenant } : {}),
+    ...(bound?.tenant ? { tenant: bound.tenant } : {}),
+    ...(bound?.boot ? { bootTenant: bound.boot } : {}),
   };
 }
 
@@ -459,6 +488,7 @@ function buildFastify(wiring: Wiring, server: Server): { fastify: FastifyInstanc
         found?.route,
         found?.params ?? {},
         base.tenant,
+        requestTenants.get(req)?.boot,
       );
       if (!g) return;
       if (found) {
@@ -520,7 +550,8 @@ function buildFastify(wiring: Wiring, server: Server): { fastify: FastifyInstanc
       raw,
       request.routeOptions.config.route,
       request.params as Record<string, string>,
-      requestTenants.get(request.raw),
+      requestTenants.get(request.raw)?.tenant,
+      requestTenants.get(request.raw)?.boot,
     );
     if (!result) {
       reply.hijack();
@@ -636,33 +667,31 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
     then: () => Promise<void>,
   ): Promise<void> {
     const route = found?.route;
+    const boot = bootTenant();
     const next = (tenant: Tenant | undefined): Promise<void> => {
-      if (tenant) {
-        requestTenants.set(req, tenant);
-        base.tenant = tenant;
-      }
+      requestTenants.set(req, { tenant, boot });
+      if (tenant) base.tenant = tenant;
+      if (boot) base.bootTenant = boot;
       base.url = requestUrl(req);
       return then();
     };
     const inbound = inboundKey(req, deps, found, base.url);
+    const browserSession = usesBrowserSession(req, route);
     if (inbound)
-      return withInboundTenant(
-        app,
-        inbound,
-        next,
-        async () =>
-          (await identityTenant(req, deps.portalIdentitySecret ?? deps.signingSecret)) ??
-          (usesBrowserSession(req, route) ? (browserSessionTenant(req, deps) ?? bootTenant()) : undefined),
+      return withInboundTenant(app, inbound, next, async () =>
+        browserSession
+          ? (browserSessionTenant(req, deps) ?? boot)
+          : await identityTenant(req, deps.portalIdentitySecret ?? deps.signingSecret, boot),
       );
     await withRequestTenant(
       req,
       res,
       route,
       capabilitySecret,
-      bootTenant(),
+      boot,
       next,
       deps.portalIdentitySecret ?? deps.signingSecret,
-      () => (usesBrowserSession(req, route) ? browserSessionTenant(req, deps) : undefined),
+      browserSession ? () => browserSessionTenant(req, deps) : undefined,
     );
   }
 
