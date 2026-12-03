@@ -116,10 +116,16 @@ export function notificationPrompt(): TemplateResult | typeof nothing {
       <button class="top-banner-action" type="button" ?disabled=${pending} @click=${turnOnNotifications}>
         Turn on
       </button>
-      <button class="top-banner-action" type="button" @click=${() => {
-        dismissPrompt();
-        changed();
-      }}>Not now</button>
+      <button
+        class="top-banner-action"
+        type="button"
+        @click=${() => {
+          dismissPrompt();
+          changed();
+        }}
+      >
+        Not now
+      </button>
     </div>
   `;
 }

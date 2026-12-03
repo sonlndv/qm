@@ -14,6 +14,7 @@ import { AGENT_REPLY_ITEM, msOf, TENANT } from "./items.ts";
 import {
   BOT_VISIBLE,
   LIST_COLUMNS,
+  NOT_ARCHIVED_FIRE_AND_FORGET,
   NOT_AUTOMATION_SURFACE,
   OWN_CHAT,
   rowToParticipantSession,
@@ -249,7 +250,7 @@ export function createSessionParticipants({
                 AND ${live ? "s.id = $1" : "s.thread_ref <> ALL($1::text[])"}
                 AND s.parent_session_id IS NULL AND s.surface = 'web' AND ${LISTED_SIDE_CHAT}
                 AND NOT starts_with(s.thread_ref, 'web:' || p.principal_id || ':app-edit:')
-                AND NOT (s.fire_and_forget AND p.archived)
+                AND ${NOT_ARCHIVED_FIRE_AND_FORGET}
                 AND ($2::text[] IS NULL OR ${fold("p.principal_id")} = ANY($2::text[]))
               ${recoveryPage} FOR UPDATE OF p ${claimApns ? "" : "SKIP LOCKED"}
            ), claimed AS (

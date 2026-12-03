@@ -21,7 +21,7 @@ export const FEATURES = {
   pinned_apps: {
     label: "Pinned apps",
     personalOnly: true,
-    hint: "Lets the selected people pin up to two apps to the top of their web sidebar and open them inside QM. With Inbox Loops also on, their Calendar app is pinned once by default. Applies on their next page load.",
+    hint: "Lets the selected people pin apps to the top of their web sidebar and open them inside QM. With Inbox Loops also on, their Calendar app is pinned once by default. Applies on their next page load.",
   },
   next_prompt_suggestions: {
     label: "Next-message suggestions (experimental)",

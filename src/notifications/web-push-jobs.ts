@@ -5,6 +5,7 @@ import { foldPrincipalId } from "../directory/person-refs.ts";
 import { poolBoss } from "../cron/job-queue.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
 import { msOf } from "../sessions/items.ts";
+import { NOT_ARCHIVED_FIRE_AND_FORGET } from "../sessions/session-rows.ts";
 import type { EnqueueReplyPush } from "../sessions/session-store.ts";
 import { inTenant } from "../tenants/claim.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -87,7 +88,7 @@ export function createWebPushJobs(
          JOIN sessions s ON s.tenant_id = p.tenant_id AND s.id = p.session_id
          JOIN items i ON i.tenant_id = s.tenant_id AND i.session_id = s.id AND i.seq = $5
         WHERE sub.tenant_id = $1 AND sub.id = $2 AND sub.person = $6
-          AND NOT (s.fire_and_forget AND p.archived)
+          AND ${NOT_ARCHIVED_FIRE_AND_FORGET}
           AND p.notified_at = ${msOf("i.created_at")} AND p.notified_at > COALESCE(p.read_at, 0)`,
       [tenant.id, subscriptionId, person, sessionId, seq, foldPrincipalId(person)],
     )) as PushMessage[];

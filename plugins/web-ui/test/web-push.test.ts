@@ -28,7 +28,8 @@ test("A retired subscription offers Turn on in Settings and the banner can retry
   const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
   appState.me = { user: "alice", org: "acme", permissions: ["notifications", "web_push"] };
   const push = await vite.ssrLoadModule("/src/web-push.ts");
-  const { notificationsSettingsRow, notificationPrompt, onNotificationStateChange } = await vite.ssrLoadModule("/src/notifications.ts");
+  const { notificationsSettingsRow, notificationPrompt, onNotificationStateChange } =
+    await vite.ssrLoadModule("/src/notifications.ts");
   const { render } = await import("lit");
   const action = async () => {
     await push.syncPushSubscription();

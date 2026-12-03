@@ -11654,7 +11654,8 @@ h3.ambient-field-label {
   align-items: center;
   justify-content: center;
   gap: 14px;
-  padding: calc(5px + env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) 5px max(14px, env(safe-area-inset-left));
+  padding: calc(5px + env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) 5px
+    max(14px, env(safe-area-inset-left));
   box-sizing: border-box;
   background: var(--brand-accent);
   color: #fff;

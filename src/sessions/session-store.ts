@@ -565,7 +565,7 @@ export interface ReplyRecoveryPage {
 
 export type EnqueueReplyPush = (client: PoolClient, claims: ReplyNotificationClaim[]) => Promise<void>;
 
-export interface ReplyNotificationClaim {
+interface ReplyNotificationClaim {
   sessionId: string;
   threadRef: string;
   seq: string;

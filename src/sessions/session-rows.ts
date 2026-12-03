@@ -11,6 +11,7 @@ export const NOT_AUTOMATION_SURFACE = (s: string): string =>
 export const OWN_CHAT = (s: string): string =>
   `${s}.parent_session_id IS NULL AND NOT ${s}.ephemeral AND ${NOT_AUTOMATION_SURFACE(s)}`;
 export const USER_ACTIVITY = "COALESCE(s.last_user_activity, s.created_at)";
+export const NOT_ARCHIVED_FIRE_AND_FORGET = "NOT (s.fire_and_forget AND p.archived)";
 export const BOT_VISIBLE = (botActor: boolean | undefined): string => (botActor === true ? " AND s.bot_work" : "");
 const PRIVATE_ROOM_SURFACES = ["web", "swarm"] as const;
 const PRIVATE_ROOM_SURFACE_SET: ReadonlySet<string> = new Set(PRIVATE_ROOM_SURFACES);
