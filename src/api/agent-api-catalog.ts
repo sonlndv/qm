@@ -13,6 +13,7 @@ interface AgentApiView {
   claims: CapabilityClaims;
   isAdmin: boolean;
   role?: string;
+  developer?: true;
   swarmsEnabled: boolean;
   personasEnabled: boolean;
 }
@@ -25,6 +26,20 @@ interface AgentApiFamily {
 
 const CONVERSATION_UPDATE =
   "update one of the asking person's conversations — body {archived?, pinned?, title?, color?, unread?}; archive/unarchive, pin/unpin, rename (null title clears), set the sidebar color (#rrggbb; null clears), or mark read/unread. These are per-person.";
+
+const GRANT_ROUTES: AgentApiRoute[] = [
+  {
+    method: "POST",
+    path: "/v1/admin/grants",
+    summary:
+      "set a person's admin role — {principalId, role: org_admin|developer|owner}; it replaces any role they hold, so a role change is this one call; an owner grants only owner. Raises an approval card",
+  },
+  {
+    method: "DELETE",
+    path: "/v1/admin/grants/:principalId?role=",
+    summary: "revoke the admin role a person holds; an owner cannot revoke org_admin. Raises an approval card",
+  },
+];
 
 const FAMILIES: AgentApiFamily[] = [
   {
@@ -77,7 +92,7 @@ const FAMILIES: AgentApiFamily[] = [
   {
     when: (view) => view.personasEnabled,
     guidance:
-      "Personas are reusable agents (instructions, skills, notes, credentials) living in a persona:<id> scope; people hold owner, write or read on them through people (personal:), teams (team:), the org (org:) or Slack channels (channel:, read only, usable only in that channel). Writers edit instructions with PATCH and add a skill by creating it with scopeId persona:<id> on POST /v1/skills or moving one in with the skills tool; only owners share, attach credentials or delete. Writers set its default model (new conversations wearing it start on it) with PUT /v1/runtime-config and scopeId persona:<id>. Use the persona-fork skill to copy one.",
+      "Personas are reusable agents living in a persona:<id> scope. A persona can hold every kind of resource except a credential: instructions, skills, notes, crons, webhooks, loops, files, apps and computers. It never owns a credential; it only holds grants of ones that belong to a person or the org (an owner attaches one of their own; an org admin can add persona:<id> to an org service credential's grantees). People hold owner, write or read on a persona through people (personal:), teams (team:), the org (org:) or Slack channels (channel:, read only, for that channel's conversations and its current members anywhere). Writers edit instructions with PATCH and give it a skill by creating it with scopeId persona:<id> on POST /v1/skills; a cron, webhook, loop or computer by passing `persona` when creating it; and an existing skill, file or app by moving it in (share with move:true on the skills, files or apps tool; shares it had are kept, every role can then read the file or open the app). Fires of its crons, webhooks and loops run as the person who created them, wearing the persona. Only owners share, attach credentials or delete. Writers set its default model (new conversations wearing it start on it) with PUT /v1/runtime-config and scopeId persona:<id>. Use the persona-fork skill to copy one.",
     routes: [
       { method: "GET", path: "/v1/personas", summary: "personas you hold a role on, with your role" },
       {
@@ -88,7 +103,12 @@ const FAMILIES: AgentApiFamily[] = [
       {
         method: "POST",
         path: "/v1/personas",
-        summary: "{name,description?,instructions?,icon?} creates one you own",
+        summary: "{name,description?,instructions?,icon?} creates one you own; without an icon it picks an emoji",
+      },
+      {
+        method: "POST",
+        path: "/v1/personas/suggest",
+        summary: "{brief} suggests a {name,description,icon} for a persona that does what the brief says",
       },
       {
         method: "PATCH",
@@ -117,7 +137,8 @@ const FAMILIES: AgentApiFamily[] = [
       {
         method: "POST",
         path: "/v1/personas/:id/credentials",
-        summary: "{credentialId} attaches one of your own keychain credentials (owner, on a turn you sent)",
+        summary:
+          "{credentialId} grants the persona one of your own keychain credentials; you stay its owner (owner, on a turn you sent)",
       },
       {
         method: "DELETE",
@@ -140,8 +161,7 @@ const FAMILIES: AgentApiFamily[] = [
       {
         method: "PUT",
         path: "/v1/personas/:id/slack",
-        summary:
-          "{botToken,signingSecret,appId?} attaches an existing Slack app to this persona (org admin or persona owner)",
+        summary: "{botToken,signingSecret} attaches an existing Slack app to this persona (org admin or persona owner)",
       },
       {
         method: "DELETE",
@@ -233,7 +253,7 @@ const FAMILIES: AgentApiFamily[] = [
   },
   {
     guidance:
-      "Search uses this conversation's complete principal set as its visibility floor. Shared conversations without a complete roster fail closed.",
+      "Search requires an all-internal conversation and uses its complete principal set as its visibility floor. Shared conversations without a complete roster or with external guests fail closed.",
     routes: [
       {
         method: "POST",
@@ -351,7 +371,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/loops",
         summary:
-          'create a loop — body {name, icon?, playbook, successCondition, shipActions: [{action, gate: "hold"|"auto"}], schedule?, destinationKey?, caps?, governor?: {maxConsecutiveFailedFires?, maxReturnRate?, returnRateMinDecisions?, maxQueueAgeMs?, maxQueueDepth?, staleFireMs?}, successChecks?, purpose?}; a schedule creates a bound child cron that fires the loop; setting an escalation destination requires a live human',
+          'create a loop — body {name, icon?, persona? (name, id or persona:<id> of a persona that owns it; write or owner on it), playbook, successCondition, shipActions: [{action, gate: "hold"|"auto"}], schedule?, destinationKey?, caps?, governor?: {maxConsecutiveFailedFires?, maxReturnRate?, returnRateMinDecisions?, maxQueueAgeMs?, maxQueueDepth?, staleFireMs?}, successChecks?, purpose?}; a schedule creates a bound child cron that fires the loop; setting an escalation destination requires a live human',
       },
       {
         method: "DELETE",
@@ -424,6 +444,17 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/conversations/:id",
         summary: `${CONVERSATION_UPDATE} 404 for a conversation not on their list`,
+      },
+    ],
+  },
+  {
+    when: (v) => carriesPersonAuthority(v.claims) && selfReadAudience(v.claims, v.claims.actorId).inOwnPrivate,
+    routes: [
+      {
+        method: "DELETE",
+        path: "/v1/conversations/:id",
+        summary:
+          "delete one of the asking person's own personal conversations for good: its transcript, runs, pins, subagent sessions and side chats. Raises an approval card naming it. Memory, files, messages already sent elsewhere, forks and side chats opened as their own session stay; scheduled or background work that posts there starts a fresh conversation. 404 unless it is in their personal context; 409 while a turn runs or is queued there, including the conversation making the request",
       },
     ],
   },
@@ -513,6 +544,12 @@ const FAMILIES: AgentApiFamily[] = [
       },
       {
         method: "POST",
+        path: "/v1/apps/:id/icon",
+        summary:
+          'set the icon of an app you manage, shown where the app is pinned in the web sidebar — body {icon}: {kind:"emoji",value}, {kind:"custom",name}, {kind:"image",url} or null to clear',
+      },
+      {
+        method: "POST",
         path: "/v1/apps/:id/always-on",
         summary:
           "keep an app you manage permanently warm — body {alwaysOn:true} exempts it from idle sleep so visitors never hit a cold start; {alwaysOn:false} returns it to the default sleep-when-idle",
@@ -522,6 +559,18 @@ const FAMILIES: AgentApiFamily[] = [
         path: "/v1/apps/:id/embed-ancestors",
         summary:
           "let named sites show an app you manage inside their page (iframe) — body {embedAncestors:[https origins, optionally https://*.example.com]}; list every frame between the app and the browser tab; [] forbids embedding again",
+      },
+      {
+        method: "POST",
+        path: "/v1/apps/:id/thumbnail",
+        summary:
+          "set or replace the Apps-page card thumbnail of an app you manage, without publishing — body {thumbnail}: self-contained HTML for a 360x220 frame, no scripts or external resources (the publish skill has the rules)",
+      },
+      {
+        method: "GET",
+        path: "/v1/apps/:id/thumbnail",
+        summary:
+          "the thumbnail document of an app you can reach, as its card frames it; 404 when it has none (GET /v1/apps rows carry thumbnailAt when one is stored)",
       },
       {
         method: "POST",
@@ -538,6 +587,18 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/apps/:id/restore",
         summary: "restore an archived app you manage by reapplying its current saved version",
+      },
+      {
+        method: "GET",
+        path: "/v1/app-pins",
+        summary:
+          "the asking person's pinned sidebar apps (web, pinned_apps flag) — {limit, pins:[{id, title, state: ok|archived|no_access|seed_pending}]}",
+      },
+      {
+        method: "PUT|DELETE",
+        path: "/v1/app-pins/:id",
+        summary:
+          "pin an app to (PUT) or unpin it from (DELETE) the asking person's own web sidebar, never anyone else's; 409 pin_limit lists the current pins — ask which to unpin, never swap one out yourself",
       },
     ],
   },
@@ -625,13 +686,13 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/surface-context",
         summary:
-          "fetch recent messages from a channel/DM YOU can see (count/before/match) — a private channel only if you're a member; live:true reads Slack directly for current reaction counts (reactions:[] means none), with no mirror fallback on failure; omitted uses configured history; directory-resolved, never a raw address",
+          "fetch recent messages from this conversation, or another channel/DM YOU can see in an all-internal conversation (count/before/match) — a private channel only if you're a member; live:true reads Slack directly for current reaction counts (reactions:[] means none), with no mirror fallback on failure; omitted uses configured history; directory-resolved, never a raw address",
       },
       {
         method: "POST",
         path: "/v1/surface-file",
         summary:
-          "fetch a file someone posted in a channel/DM the asking person can see — body {ts, channel?, threadTs?, name?} (ts from /v1/surface-context; threadTs for a thread reply; name when the message carries several files) → file metadata plus a short-lived download: curl it with the returned header+token to save the bytes into your workspace, then use or deliver them (attach that path, or name it in post's files)",
+          "fetch a file someone posted in this conversation, or another channel/DM the asking person can see in an all-internal conversation — body {ts, channel?, threadTs?, name?} (ts from /v1/surface-context; threadTs for a thread reply; name when the message carries several files) → file metadata plus a short-lived download: curl it with the returned header+token to save the bytes into your workspace, then use or deliver them (attach that path, or name it in post's files)",
       },
     ],
   },
@@ -788,7 +849,7 @@ const FAMILIES: AgentApiFamily[] = [
   {
     when: (v) => v.role === "owner" && carriesPersonAuthority(v.claims),
     guidance:
-      "Admin plane (org owner): you act AS this org owner — authorized per call under their standing, audited under their name; confirm before any mutation. You can inspect and configure org-wide settings, models, connectors, org memory, the org memory-brain registry, spend, retention, and the user roster/external invites. Reading other people's private content (sessions, transcripts, personal memory, member-owned memory brains, files, logs, keychain, sandboxes, impersonation) requires org_admin. Admin-role changes and teammate invitations are portal-only.",
+      "Admin plane (org owner): you act AS this org owner — authorized per call under their standing, audited under their name; confirm before any mutation. You can inspect and configure org-wide settings, models, connectors, org memory, the org memory-brain registry, spend, retention, and the user roster/external invites. Reading other people's private content (sessions, transcripts, personal memory, member-owned memory brains, files, logs, keychain, sandboxes, impersonation) requires org_admin. Role changes raise an approval card to the owner; teammate invitations are portal-only.",
     routes: [
       { method: "GET", path: "/v1/admin/whoami", summary: "this user's admin status" },
       { method: "GET", path: "/v1/admin/resources", summary: "list configurable org resources" },
@@ -837,7 +898,7 @@ const FAMILIES: AgentApiFamily[] = [
       {
         method: "POST",
         path: "/v1/admin/external-users",
-        summary: "invite an outside collaborator by email ({email, expiresAt}); role changes are portal-only",
+        summary: "invite an outside collaborator by email ({email, expiresAt})",
       },
       {
         method: "DELETE",
@@ -860,12 +921,32 @@ const FAMILIES: AgentApiFamily[] = [
         path: "/v1/admin/directory?q=",
         summary: "resolve a name or principal id to org-directory candidates",
       },
+      ...GRANT_ROUTES,
+    ],
+  },
+  {
+    when: (v) => v.developer === true && carriesPersonAuthority(v.claims),
+    guidance:
+      "Developer: this org owner can also read one person's or one conversation's sessions for an hour after an unlock they approve. Every unlock is recorded in the audit log with its reason.",
+    routes: [
+      {
+        method: "POST",
+        path: "/v1/admin/unlocks",
+        summary:
+          "{scope, reason}: ask the developer to approve opening that scope's sessions for one hour. scope is `personal:<the person's email or principal id>` (GET /v1/admin/directory?q= finds a person by name) or a conversation's scope id, never the org's",
+      },
+      {
+        method: "GET",
+        path: "/v1/admin/sessions?scope=",
+        summary:
+          "an unlocked scope's conversations; /v1/admin/sessions/:id?scope= for a transcript and /:id/llm?scope= for captured prompts (DM or effective Open sharing)",
+      },
     ],
   },
   {
     when: (v) => v.isAdmin && v.role !== "owner" && carriesPersonAuthority(v.claims),
     guidance:
-      "Admin plane: you act AS this org admin — authorized per call under their own standing (every turn carries its owner's authority, typed or fired), audited under their name; confirm before any mutation (bodies/params in the admin skill). Enforced limits: content reads require a DM or effective Open sharing for the admin (organization, personal, and conversation restrictions all apply); configuration mutations raise an approval card to the admin, and approving it runs that exact change; admin grant changes, impersonation, and identity links are portal-only. Open admin reads can expose private data to the conversation; retrieve and report only what the request needs.",
+      "Admin plane: you act AS this org admin — authorized per call under their own standing (every turn carries its owner's authority, typed or fired), audited under their name; confirm before any mutation (bodies/params in the admin skill). Enforced limits: content reads require a DM or effective Open sharing for the admin (organization, personal, and conversation restrictions all apply); configuration mutations and role changes raise an approval card to the admin, and approving it runs that exact change; impersonation and identity links are portal-only. Open admin reads can expose private data to the conversation; retrieve and report only what the request needs.",
     routes: [
       { method: "GET", path: "/v1/admin/whoami", summary: "this user's admin status" },
       {
@@ -930,19 +1011,20 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/admin/external-users",
         summary:
-          "invite an outside collaborator by email — {email, role?: member|org_admin, expiresAt (ISO date-time, a bare YYYY-MM-DD meaning end of that day UTC, or epoch ms)}; until expiry they count as members everywhere, including as guests in the org's own Slack, and the invitation email carries a single-use sign-in link; 409 if the address already belongs to an org member (org email domain, Slack directory, sign-in allow-list, or anyone who has used the agent). The invitation email needs Resend on core (RESEND_API_KEY + AUTH_EMAIL_FROM); when the response says emailSent:false, relay emailProblem; the signInUrl you get is the plain portal address, so once email works, re-invite with resendInvite:true to send a link. org_admin role is portal-only",
+          "invite an outside collaborator by email — {email, expiresAt (ISO date-time, a bare YYYY-MM-DD meaning end of that day UTC, or epoch ms)}; until expiry they count as members everywhere, including as guests in the org's own Slack, and the invitation email carries a single-use sign-in link; 409 if the address already belongs to an org member (org email domain, Slack directory, sign-in allow-list, or anyone who has used the agent). The invitation email needs Resend on core (RESEND_API_KEY + AUTH_EMAIL_FROM); when the response says emailSent:false, relay emailProblem; the signInUrl you get is the plain portal address, so once email works, re-invite with resendInvite:true to send a link. An admin role is set with /v1/admin/grants",
       },
       {
         method: "DELETE",
         path: "/v1/admin/external-users/:email",
         summary:
-          "revoke an external user's access now — they stay listed as expired, and a DELETE a day after expiry removes the row (externals holding org_admin: portal-only)",
+          "revoke an external user's access now — they stay listed as expired, and a DELETE a day after expiry removes the row (an external holding an admin role: revoke the role first)",
       },
       {
         method: "GET",
         path: "/v1/admin/directory?q=",
         summary: "resolve a name or principal id to org-directory candidates (incl. members who've never messaged)",
       },
+      ...GRANT_ROUTES,
       {
         method: "GET",
         path: "/v1/admin/keychain",
@@ -975,7 +1057,7 @@ export interface AgentApiListing {
 
 export function renderAgentApis(
   claims: CapabilityClaims,
-  admin: { isAdmin: boolean; role?: string },
+  admin: { isAdmin: boolean; role?: string; developer?: true },
   features: { swarmsEnabled: boolean; personasEnabled: boolean },
   query = "",
 ): AgentApiListing {
@@ -983,6 +1065,7 @@ export function renderAgentApis(
     claims,
     isAdmin: admin.isAdmin,
     ...(admin.role ? { role: admin.role } : {}),
+    ...(admin.developer ? { developer: true } : {}),
     swarmsEnabled: features.swarmsEnabled,
     personasEnabled: features.personasEnabled,
   };

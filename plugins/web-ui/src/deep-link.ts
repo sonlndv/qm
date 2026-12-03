@@ -1,4 +1,10 @@
-import { contextPath, sessionPath, WEB_VIEW_ALIASES, webPathSegments } from "../../chassis/src/web-pages.ts";
+import {
+  contextPath,
+  decodeWebSegment,
+  sessionPath,
+  WEB_VIEW_ALIASES,
+  webPathSegments,
+} from "../../chassis/src/web-pages.ts";
 import { messageLinkSeq } from "./message-link.ts";
 
 export const UI_BASE = ((import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? "/").replace(
@@ -12,6 +18,7 @@ export function deepLinkPath(
   sessionId: string | null,
   contextScope?: string | null,
   itemId?: string | null,
+  sub?: string | null,
 ): string {
   const b = base.replace(/\/$/, "");
   if (view === "contexts" && contextScope) {
@@ -20,21 +27,27 @@ export function deepLinkPath(
   }
   if (view !== "chats") {
     const segment = view === "personas" ? "bots" : view;
-    return `${b}/${encodeURIComponent(segment)}${itemId ? `/${encodeURIComponent(itemId)}` : ""}`;
+    const itemPart = itemId ? `/${encodeURIComponent(itemId)}` : "";
+    const subPart = itemId && sub ? `/${encodeURIComponent(sub)}` : "";
+    return `${b}/${encodeURIComponent(segment)}${itemPart}${subPart}`;
   }
   if (itemId) throw new Error("the chats view is addressed by session, not by item id");
   return sessionId ? b + sessionPath(sessionId) : `${b}/`;
+}
+
+export function hashTarget(hash: string): string | null {
+  return decodeWebSegment(hash.slice(1)) || null;
 }
 
 export function parseDeepLink(
   base: string,
   pathname: string,
   search: string,
-): { view: string | null; session: string | null; item: string | null } {
+): { view: string | null; session: string | null; item: string | null; sub?: string } {
   const params = new URLSearchParams(search);
   const b = base.replace(/\/$/, "");
   const rel = pathname.startsWith(b) ? pathname.slice(b.length) : pathname;
-  const [root, resource] = webPathSegments(rel);
+  const [root, resource, sub] = webPathSegments(rel);
   const pathView = root || null;
   const alias = pathView && WEB_VIEW_ALIASES.get(pathView);
   const sessionRoute = alias === "chats";
@@ -43,6 +56,7 @@ export function parseDeepLink(
     view: requestedView === "connectors" ? "keychain" : requestedView,
     session: (sessionRoute && resource) || params.get("session"),
     item: sessionRoute ? null : resource || null,
+    ...(root === "bots" && resource && sub === "manage" ? { sub } : {}),
   };
 }
 

@@ -10,8 +10,13 @@ export const LOCALES: ReadonlyArray<{ value: Locale; label: string }> = [
 
 const LOCALE_KEY = "locale";
 const CATALOGS: Record<Exclude<Locale, "en">, Catalog> = { vi };
-const ATTRIBUTES = ["title", "aria-label", "placeholder", "alt"];
-const UNTRANSLATED = "qm-markdown, .markdown-content, pre, code, [contenteditable], .cm-editor";
+const ATTRIBUTES = ["title", "aria-label", "placeholder", "alt", "data-sheen"];
+const UNTRANSLATED = [
+  "qm-markdown, .markdown-content, pre, code, [contenteditable], .cm-editor",
+  ".bot-note-text, .bot-row-title, .bot-row-description, .bot-head-name, .bot-head-description:not(button)",
+  ".bot-head-description:not(.empty) > span, .bot-manage h1.bot-inline-title, .bot-manage div.bot-inline-desc",
+  ".bot-inline-instructions.is-readonly, .bot-status-subject, .bot-chat-row .list-row-title, .bot-pick-name, .bot-pick-meta",
+].join(", ");
 
 type Pattern = { parts: string[]; target: string };
 
@@ -51,8 +56,9 @@ function captures(parts: string[], text: string): string[] | null {
   const found: string[] = [];
   let at = head.length;
   for (const [i, part] of tail.entries()) {
-    const end =
-      i === tail.length - 1 ? (text.endsWith(part) ? text.length - part.length : -1) : text.indexOf(part, at + 1);
+    const last = i === tail.length - 1;
+    if (last && !text.endsWith(part)) return null;
+    const end = last ? text.length - part.length : text.indexOf(part, at + 1);
     if (end <= at) return null;
     found.push(text.slice(at, end));
     at = end + part.length;

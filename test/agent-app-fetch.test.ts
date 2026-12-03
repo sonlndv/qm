@@ -4,6 +4,7 @@ import { createServer as createHttpServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createServer } from "../src/api/server.ts";
 import type { App } from "../src/api/app.ts";
+import { selfReadAudience } from "../src/auth/self-read-audience.ts";
 import { CAPABILITY_TTL_MS, CONTROL_PLANE_AUD, mintCapabilityToken } from "../src/auth/capability-token.ts";
 import { scopeId } from "../src/types.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
@@ -22,11 +23,13 @@ describe("agent app fetch", () => {
   let upstreamPort: number;
   let downPort: number;
 
-  const capFor = (actorId: string) =>
+  const capFor = (actorId: string, scope = scopeId("personal", actorId)) =>
     mintCapabilityToken(
       {
         actorId,
-        scopeId: scopeId("personal", actorId),
+        scopeId: scope,
+        audienceScopeId: scope,
+        internalAudience: true,
         aud: CONTROL_PLANE_AUD,
         exp: Date.now() + CAPABILITY_TTL_MS,
       },
@@ -79,6 +82,10 @@ describe("agent app fetch", () => {
     downPort = await freePort();
 
     const app = {
+      roomAudience: async (cap: Parameters<App["roomAudience"]>[0]) => ({
+        internalRoom: selfReadAudience(cap, cap.actorId).inOwnPrivate,
+        members: [],
+      }),
       authorizesCapabilityScope: async () => true,
       reachApp: async (id: string, viewer: string) => {
         if (id !== "mine" && id !== "down") return { status: "not_found" as const };
@@ -124,6 +131,22 @@ describe("agent app fetch", () => {
     assert.equal((await post("/v1/apps/mine/fetch", "U2", "{}", "application/json")).status, 404);
   });
 
+  it("refuses GET and POST from a room outside the internal audience even for the app owner", async () => {
+    const headers = {
+      "x-agent-capability": await capFor("U1", scopeId("channel", "C9")),
+      "content-type": "application/json",
+    };
+    for (const method of ["GET", "POST"]) {
+      const response = await fetch(`${base}/v1/apps/mine/fetch`, {
+        method,
+        headers,
+        ...(method === "POST" ? { body: "{}" } : {}),
+      });
+      assert.equal(response.status, 403, method);
+      assert.partialDeepStrictEqual(await response.json(), { error: "internal_audience_required" }, method);
+    }
+  });
+
   it("presents the actor to the app as its signed-in viewer", async () => {
     const response = await get("/v1/apps/mine/fetch?path=%2Fecho", "U1");
     const seen = JSON.parse(((await response.json()) as { body: string }).body);
@@ -136,6 +159,7 @@ describe("agent app fetch", () => {
     const response = await post("/v1/apps/mine/fetch?path=%2Fecho", "U1", body, "application/merge-patch+json");
     const seen = JSON.parse(((await response.json()) as { body: string }).body);
     assert.deepEqual([seen.method, seen.type, seen.body], ["POST", "application/merge-patch+json", body]);
+    assert.equal((await verifyPortalIdentity(seen.identity, viewerIdentityKey(SECRET, "mine"), Date.now()))?.p, "U1");
   });
 
   it("truncates at the requested byte cap", async () => {

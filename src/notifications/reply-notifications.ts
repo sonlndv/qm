@@ -18,6 +18,12 @@ export interface ReplyNotice {
   body: string;
 }
 
+export interface AddressedReplyNotice {
+  principalId: string;
+  threadRef: string;
+  notice: ReplyNotice;
+}
+
 export const REPLY_RECOVERY_INTERVAL_MS = 60_000;
 const RECOVERY_BATCH_SIZE = 100;
 const SESSION_EVENT_ENVELOPE_BYTES = 1_024;
@@ -44,8 +50,14 @@ export function fitReplyNotice(notice: ReplyNotice, maxBytes = REPLY_NOTICE_MAX_
   return { ...notice, title, body: clip(notice.body, maxBytes - noticeBytes({ ...notice, title, body: "…" })) };
 }
 
-export function replyNotice(sessionId: string, title: string | null, text: string, maxBytes?: number): ReplyNotice {
-  return fitReplyNotice({ sessionId, title: title?.trim() || "New reply", body: text.trim() }, maxBytes);
+export function replyNotice(
+  sessionId: string,
+  title: string | null,
+  text: string,
+  maxBytes: number | null = REPLY_NOTICE_MAX_BYTES,
+): ReplyNotice {
+  const notice = { sessionId, title: title?.trim() || "New reply", body: text.trim() };
+  return maxBytes === null ? notice : fitReplyNotice(notice, maxBytes);
 }
 
 export async function webNotificationsOn(
@@ -60,14 +72,16 @@ export function watchReplyNotices(deps: {
   sessions: Pick<SessionStore, "claimReplyNotifications">;
   enqueuePush?: EnqueueReplyPush | undefined;
   notifiable: () => Promise<readonly string[] | "everyone">;
+  send?: (notices: readonly AddressedReplyNotice[]) => Promise<void>;
 }) {
   const notify = async (tenant: Tenant, target: string | (() => Promise<ReadonlySet<string>>)): Promise<void> => {
     const people = await deps.notifiable();
     if (people !== "everyone" && !people.length) return;
     const batch: string | ReplyRecoveryPage =
       typeof target === "string" ? target : { exceptThreadRefs: [...(await target())], limit: RECOVERY_BATCH_SIZE };
+    const send = typeof batch === "string" ? deps.send : undefined;
     let push: EnqueueReplyPush | "desktop-only" | undefined = deps.enqueuePush;
-    const claim = () => deps.sessions.claimReplyNotifications(tenant, batch, people, push);
+    const claim = () => deps.sessions.claimReplyNotifications(tenant, batch, people, push, send !== undefined);
     for (;;) {
       const claims = await claim().catch((error: unknown) => {
         if (typeof push !== "function") throw error;
@@ -75,16 +89,24 @@ export function watchReplyNotices(deps: {
         push = "desktop-only";
         return claim();
       });
-      for (const { sessionId, threadRef, principalId, title, text } of claims) {
-        deps.bus.emit({
-          threadRef,
-          sessionId,
-          participants: [principalId],
-          state: "notify",
-          notice: replyNotice(sessionId, title, text),
-          at: Date.now(),
-        });
+      let native: AddressedReplyNotice[] | undefined;
+      for (const { sessionId, threadRef, principalId, title, text, web, apns } of claims) {
+        const notice = replyNotice(sessionId, title, text, null);
+        if (web)
+          deps.bus.emit({
+            threadRef,
+            sessionId,
+            participants: [principalId],
+            state: "notify",
+            notice: fitReplyNotice(notice),
+            at: Date.now(),
+          });
+        if (apns) (native ??= []).push({ principalId, threadRef, notice });
       }
+      if (native && send)
+        await send(native).catch((error: unknown) =>
+          reportFailure("notifications: push reply notices", error, `tenant=${tenant.id}`),
+        );
       if (typeof batch === "string" || claims.length < batch.limit) return;
       batch.after = claims.at(-1);
     }

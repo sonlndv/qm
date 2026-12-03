@@ -70,6 +70,7 @@ export interface Config extends SandboxSettings, DeploySettings {
   databaseCaCert?: string;
   databaseCaCertFile?: string;
   databasePoolUrl?: string;
+  databasePoolProcesses?: number;
   databasePoolCaCert?: string;
   securityPosture: SecurityPosture;
   sharingPosture: SharingPosture;
@@ -124,6 +125,7 @@ export interface Config extends SandboxSettings, DeploySettings {
   connectorSecretKey?: string;
   slackEventsPort?: number;
   genericChat?: { url: string; secret: string; issuer: string; label?: string; mark?: string };
+  apns?: { keyId: string; teamId: string; privateKey: string };
   secretsBackend: "env" | "aws";
   secretsPrefix: string;
   apiBaseUrl?: string;
@@ -565,6 +567,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   );
   if (new Set(genericChatSet).size > 1)
     throw new Error("GENERIC_CHAT_URL, GENERIC_CHAT_SECRET and GENERIC_CHAT_ISSUER must be set together");
+  const [apnsKeyId, apnsTeamId, apnsPrivateKey] = [env.APNS_KEY_ID, env.APNS_TEAM_ID, env.APNS_PRIVATE_KEY].map((v) =>
+    v?.trim(),
+  );
+  if (new Set([apnsKeyId, apnsTeamId, apnsPrivateKey].map(Boolean)).size > 1)
+    throw new Error("APNS_KEY_ID, APNS_TEAM_ID and APNS_PRIVATE_KEY must be set together");
   const genericChatMark = env.GENERIC_CHAT_MARK?.trim();
   if (genericChatMark && !isSvgPathData(genericChatMark))
     throw new Error(`GENERIC_CHAT_MARK must be SVG path data of at most ${SVG_PATH_MAX} characters`);
@@ -589,6 +596,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     orgId: env.ORG_ID ?? DEFAULT_ORG_ID,
     ...(env.DATABASE_URL ? { databaseUrl: env.DATABASE_URL } : {}),
     ...(env.DATABASE_POOL_URL ? { databasePoolUrl: env.DATABASE_POOL_URL } : {}),
+    ...optNum(env, "DATABASE_POOL_PROCESSES", "databasePoolProcesses"),
     ...(env.DATABASE_POOL_CA_CERT ? { databasePoolCaCert: env.DATABASE_POOL_CA_CERT } : {}),
     ...(env.DATABASE_CA_CERT ? { databaseCaCert: env.DATABASE_CA_CERT } : {}),
     ...(env.DATABASE_CA_CERT_FILE ? { databaseCaCertFile: env.DATABASE_CA_CERT_FILE } : {}),
@@ -700,6 +708,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
             ...(genericChatMark ? { mark: genericChatMark } : {}),
           },
         }
+      : {}),
+    ...(apnsKeyId && apnsTeamId && apnsPrivateKey
+      ? { apns: { keyId: apnsKeyId, teamId: apnsTeamId, privateKey: apnsPrivateKey } }
       : {}),
     secretsBackend: secretsBackendEnvStrict(env.SECRETS_BACKEND, env.SECRETS_PREFIX ?? ""),
     secretsPrefix: env.SECRETS_PREFIX ?? "",

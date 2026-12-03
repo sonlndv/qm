@@ -14,6 +14,7 @@ import { connectorRawRoutes, connectorRoutes } from "./connectors.ts";
 import { appRawRoutes, appRoutes } from "./apps.ts";
 import { appSharingRoutes } from "./app-sharing.ts";
 import { seededAppRoutes } from "./seeded-apps.ts";
+import { appPinRoutes } from "./app-pins.ts";
 import { sharingRoutes } from "./sharing.ts";
 import { blobRoutes, browserUploadRoutes } from "./blobs.ts";
 import { webhookRawRoutes, webhookRoutes } from "./webhooks.ts";
@@ -23,6 +24,7 @@ import { webTurnRoutes } from "./web-turns.ts";
 import { webEventRoutes } from "./web-events.ts";
 import { webPushRoutes } from "./web-push.ts";
 import { webMeRoutes } from "./web-me.ts";
+import { pushDeviceRoutes } from "./push-devices.ts";
 import { voiceRoutes } from "./voice.ts";
 import { credentialRoutes } from "./credentials.ts";
 import { brokerGitHttp, GIT_HTTP_BROKER_PREFIX } from "../git-http-broker.ts";
@@ -135,6 +137,7 @@ export const apiRoutes: ReadonlyArray<Route<ApiCtx>> = [
   ...webEventRoutes,
   ...webMeRoutes,
   ...webPushRoutes,
+  ...pushDeviceRoutes,
   ...voiceRoutes,
   ...runEventRoutes,
   ...credentialRoutes,
@@ -169,6 +172,7 @@ export const apiRoutes: ReadonlyArray<Route<ApiCtx>> = [
   ...appRoutes,
   ...appSharingRoutes,
   ...seededAppRoutes,
+  ...appPinRoutes,
   ...sharingRoutes,
   ...egressAuditRoutes,
   ...authBrokerRoutes,

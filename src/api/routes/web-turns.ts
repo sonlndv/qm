@@ -4,13 +4,13 @@ import { LIVE_EDIT_PUBLISH_DELAY_MS } from "../../deploy/live-edits.ts";
 
 const FAILURE_HEADER_LINES = 5;
 import { isSubagentThreadRef } from "../../sessions/session-syscalls.ts";
-import type { TurnRequest } from "../../types.ts";
+import { personalScope, type TurnRequest } from "../../types.ts";
 import { refuseImpersonated, sendJson } from "../http.ts";
 import { inboxView } from "./inbox.ts";
 import { inboxPreviewEnabled } from "./loops.ts";
 import { CLIENT_RESULT_MAX_BODY_BYTES, postRunSignal, postTurn } from "./turns.ts";
 import { isObj } from "./shared.ts";
-import { ownsWebThread, samePerson } from "../../directory/person.ts";
+import { freshWebThread, ownsWebThread, samePerson } from "../../directory/person.ts";
 import { type ApiCtx, type Route, tenantOf } from "./route.ts";
 
 type WebConversation = TurnRequest["conversation"];
@@ -175,15 +175,21 @@ function attachmentsOf(raw: unknown): NonNullable<TurnRequest["attachments"]> {
 
 function approvalOf(raw: unknown): TurnRequest["approval"] {
   if (!isObj(raw) || typeof raw.requestId !== "string" || typeof raw.approved !== "boolean") return undefined;
+  const also = Array.isArray(raw.also) ? raw.also.filter((id): id is string => typeof id === "string") : [];
   return {
     requestId: raw.requestId,
     approved: raw.approved,
     ...(APPROVAL_SCOPES.has(raw.scope as string) ? { scope: raw.scope as "once" | "session" | "always" } : {}),
+    ...(also.length ? { also } : {}),
   };
 }
 
 function trimmed(raw: unknown, max: number): string | undefined {
   return typeof raw === "string" && raw.trim() ? raw.trim().slice(0, max) : undefined;
+}
+
+export async function fireAndForgetAllowed(ctx: ApiCtx, user: string): Promise<boolean> {
+  return !ctx.actor?.imp && (await ctx.deps.featureFlags.enabled("fire_and_forget", personalScope(user)));
 }
 
 async function webTurn(ctx: ApiCtx): Promise<void> {
@@ -210,6 +216,16 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     if (existing && !existing.ephemeral) return sendJson(ctx.res, 409, { error: "not_ephemeral" });
   }
   const idempotencyKey = namespacedSendKey(user, p.idempotencyKey);
+  const fireAndForget = p.fireAndForget === true;
+  if (
+    fireAndForget &&
+    (!privateConversation ||
+      ephemeral ||
+      !freshWebThread(threadRef, user) ||
+      !(await fireAndForgetAllowed(ctx, user)) ||
+      (await ctx.deps.sessions.getByThread(threadRef).then((s) => s?.ephemeral || s?.sideChat)))
+  )
+    return sendJson(ctx.res, 403, { error: "forbidden", message: "fire and forget is not available for this chat" });
   const desktopClientId =
     typeof p.desktopClientId === "string" && p.desktopClientId.length === 36 ? p.desktopClientId : undefined;
   const surfaceBriefing = isObj(p.surfaceBriefing) && !Array.isArray(p.surfaceBriefing) ? p.surfaceBriefing : undefined;
@@ -226,6 +242,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     ...(approval ? { approval } : {}),
     ...(p.declinePendingApprovals === true && !approval && !ctx.actor?.imp ? { declinePendingApprovals: true } : {}),
     ...(ephemeral ? { ephemeral: true } : {}),
+    ...(fireAndForget ? { fireAndForget: true } : {}),
     ...(proactiveOpener ? { proactiveOpener: true } : {}),
     ...(desktopClientId && !proactiveOpener ? { desktopClientId } : {}),
     ...(idempotencyKey ? { idempotencyKey } : {}),

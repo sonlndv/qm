@@ -31,8 +31,10 @@ export interface ConvHost {
   onDensityChange(handler: () => void): void;
   ensureDeliveryStream(): void;
   inbox?: { context(): AssistantSidebarContext };
+  outsideChats?: boolean;
   composerOnly?: boolean;
   onState?(state: PaneState): void;
+  onToolFinished?(): void;
   onExpand?(): void;
 }
 
@@ -48,6 +50,7 @@ interface ChatState {
   host: HTMLElement | null;
   threadRef: string | null;
   ephemeral: boolean;
+  fireAndForget: boolean;
   sessionId: string | null;
   scopeId: string | null;
   contextName: string | null;
@@ -69,6 +72,7 @@ interface ChatState {
 
 export interface ChatSurface {
   state: ChatState;
+  currentSession(): CoreSession | null;
   hasLiveRun(): boolean;
   signalLiveRun(
     kind: "abort" | "steer",
@@ -81,6 +85,7 @@ export interface ChatSurface {
   turnRuntime(): TurnRuntime | null;
   newChat(context?: { scopeId: string; name: string | null }, threadRef?: string): string;
   newTemporaryChat(): string;
+  armFireAndForget(): void;
   teardown(): void;
   resetChatState(): void;
   mountContinuable(
@@ -111,6 +116,7 @@ export interface ChatSurface {
   setTurnRuntime(runtime: TurnRuntime | null): void;
   requestBackgroundPanel(sessionId: string | null, threadRef: string | null): void;
   activePendingApprovals(): PendingApproval[];
+  decidedTogether(approval: PendingApproval): boolean;
   resolveCommandApproval(decision: ApprovalDecision): Promise<void>;
   notePendingSessionOnSend(): void;
   syncPaneState(): void;
@@ -160,6 +166,7 @@ export interface ComposerSurface {
   setQueuedRuns(threadRef: string, runs: QueuedRun[]): void;
   resetComposer(): void;
   focusComposerEnd(): void;
+  canFireAndForget(): boolean;
   fillSuggestedPrompt(prompt: string, agent: Agent): void;
   addAnnotations(text: string, files: File[], annotationId?: string, remove?: boolean): Promise<boolean>;
   sendSuggestedPrompt(prompt: string, agent: Agent): Promise<void>;

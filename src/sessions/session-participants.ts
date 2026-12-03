@@ -8,13 +8,13 @@ import type {
   ParticipantPage,
   ParticipantPageQuery,
   ParticipantScope,
-  ReplyNotificationClaim,
   SessionStore,
 } from "./session-store.ts";
 import { AGENT_REPLY_ITEM, msOf, TENANT } from "./items.ts";
 import {
   BOT_VISIBLE,
   LIST_COLUMNS,
+  NOT_ARCHIVED_FIRE_AND_FORGET,
   NOT_AUTOMATION_SURFACE,
   OWN_CHAT,
   rowToParticipantSession,
@@ -23,7 +23,7 @@ import {
 
 const samePerson = (column: string, param: string): string => `${column} = ANY(${param}::text[])`;
 const SEES_ITEMS = "COALESCE(s.messages, 0) > 0";
-const LISTED_SIDE_CHAT = "(s.side_chat IS NULL OR s.side_chat->>'expanded' = 'true')";
+export const LISTED_SIDE_CHAT = "(s.side_chat IS NULL OR s.side_chat->>'expanded' = 'true')";
 const HAS_CONTENT = `(NULLIF(btrim(COALESCE(p.title, s.title)), '') IS NOT NULL OR ${SEES_ITEMS})`;
 export const participantSessionsSql = (extraWhere: string, columns = "s.*"): string =>
   `SELECT ${columns}, p.title AS p_title, p.archived AS p_archived, p.pinned AS p_pinned, p.color AS p_color,
@@ -55,12 +55,18 @@ export function createSessionParticipants({
 > {
   const participantSessions: SessionStore["listByParticipant"] = async (principalId, opts) => {
     const limit = opts?.limit === undefined ? undefined : Math.max(0, Math.floor(opts.limit));
+    const params: unknown[] = [rosterIds(principalId)];
+    const scopeFilter = opts?.scopeId ? ` AND s.scope_id = $${params.push(opts.scopeId)}` : "";
+    const limitClause =
+      limit === undefined
+        ? ""
+        : ` ORDER BY COALESCE(s.last_activity, s.created_at) DESC, s.id LIMIT $${params.push(limit)}`;
     const rows = await q(
       participantSessionsSql(
-        ` AND NOT s.ephemeral AND ${NOT_AUTOMATION_SURFACE("s")}${BOT_VISIBLE(opts?.botActor)}`,
+        ` AND NOT s.ephemeral AND ${NOT_AUTOMATION_SURFACE("s")}${BOT_VISIBLE(opts?.botActor)}${scopeFilter}`,
         LIST_COLUMNS,
-      ) + (limit === undefined ? "" : " ORDER BY COALESCE(s.last_activity, s.created_at) DESC, s.id LIMIT $2"),
-      limit === undefined ? [rosterIds(principalId)] : [rosterIds(principalId), limit],
+      ) + limitClause,
+      params,
     );
     return rows.map(rowToParticipantSession);
   };
@@ -92,8 +98,8 @@ export function createSessionParticipants({
       params.push(value);
       return `$${params.length}`;
     };
-    where.push(`COALESCE(p.archived, false) = ${param(query.archived === true)}`);
-    if (query.pinned !== undefined) where.push(`COALESCE(p.pinned, false) = ${param(query.pinned)}`);
+    where.push(query.archived === true ? "p.archived" : "NOT p.archived");
+    if (query.pinned !== undefined) where.push(query.pinned ? "p.pinned" : "NOT p.pinned");
     if (query.surface !== undefined) where.push(`s.surface = ${param(query.surface)}`);
     if (query.scopeId !== undefined) where.push(`s.scope_id = ${param(query.scopeId)}`);
     if (query.sessionIds !== undefined) where.push(`p.session_id = ANY(${param([...query.sessionIds])}::text[])`);
@@ -104,10 +110,15 @@ export function createSessionParticipants({
     if (query.before)
       where.push(`(${USER_ACTIVITY}, s.id) < (${param(query.before.activity)}::bigint, ${param(query.before.id)})`);
     const limit = Math.max(1, Math.min(Math.floor(query.limit), 200));
+    const narrowedByParticipant =
+      query.archived === true ||
+      query.pinned === true ||
+      query.sessionIds !== undefined ||
+      Boolean(query.titleQuery?.trim());
     const page = await q(
       `SELECT s.id, ${USER_ACTIVITY} AS activity
          FROM participants p ${
-           query.scopeId === undefined
+           query.scopeId === undefined && narrowedByParticipant
              ? "CROSS JOIN LATERAL (SELECT * FROM sessions WHERE id = p.session_id OFFSET 0) s"
              : "JOIN sessions s ON s.id = p.session_id"
          }
@@ -208,40 +219,46 @@ export function createSessionParticipants({
       return rows.map((r) => r.principal_id as string);
     },
 
-    async claimReplyNotifications(tenant, target, people, enqueuePush): Promise<ReplyNotificationClaim[]> {
-      const audience = people === "everyone" ? null : [...new Set(people.flatMap((id) => [id, foldPrincipalId(id)]))];
+    async claimReplyNotifications(tenant, target, people, enqueuePush, liveApns = false) {
+      const audience = people === "everyone" ? null : people.map(foldPrincipalId);
       const live = typeof target === "string";
+      const claimApns = live && liveApns;
       const desktopOnly =
         enqueuePush === "desktop-only"
           ? `AND NOT EXISTS (SELECT 1 FROM web_push_subscriptions sub
                             WHERE sub.tenant_id = p.tenant_id AND sub.person = ${fold("p.principal_id")})`
           : "";
       const recoveryPage = live
-        ? ""
+        ? "ORDER BY p.principal_id"
         : `AND ($5::text IS NULL OR (p.session_id, p.principal_id) > ($5, $6::text))
            ORDER BY p.session_id, p.principal_id LIMIT $4`;
       return forTenant(tenant).transaction(async (client) => {
         const { rows } = await client.query<Record<string, unknown>>(
           `WITH pending AS (
              SELECT p.tenant_id, p.session_id, p.principal_id, s.thread_ref, COALESCE(p.title, s.title) AS title,
-                    e.seq, e.text, ${msOf("e.created_at")} AS at
+                    e.seq, e.text, e.at, due.web, due.apns
                FROM participants p
                JOIN sessions s ON s.tenant_id = p.tenant_id AND s.id = p.session_id
                CROSS JOIN LATERAL (
-                 SELECT i.seq, i.text, i.created_at FROM items i
+                 SELECT i.seq, i.text, ${msOf("i.created_at")} AS at FROM items i
                   WHERE i.tenant_id = $3 AND i.session_id = ${live ? "$1" : "p.session_id"} AND ${AGENT_REPLY_ITEM("i")}
                   ORDER BY i.seq DESC LIMIT 1
                ) e
-              WHERE p.tenant_id = $3 AND ${msOf("e.created_at")} > GREATEST(COALESCE(p.read_at, 0), COALESCE(p.notified_at, 0))
+               CROSS JOIN LATERAL (SELECT (e.at > COALESCE(p.notified_at, 0) ${desktopOnly}) AS web,
+                       ${claimApns ? "e.at > COALESCE(p.apns_notified_at, p.notified_at, 0)" : "false"} AS apns) due
+              WHERE p.tenant_id = $3 AND e.at > COALESCE(p.read_at, 0) AND (due.web OR due.apns)
                 AND ${live ? "s.id = $1" : "s.thread_ref <> ALL($1::text[])"}
                 AND s.parent_session_id IS NULL AND s.surface = 'web' AND ${LISTED_SIDE_CHAT}
                 AND NOT starts_with(s.thread_ref, 'web:' || p.principal_id || ':app-edit:')
-                AND ($2::text[] IS NULL OR p.principal_id = ANY($2::text[]) OR lower(p.principal_id) = ANY($2::text[]))
-              ${desktopOnly} ${recoveryPage} FOR UPDATE OF p SKIP LOCKED
+                AND ${NOT_ARCHIVED_FIRE_AND_FORGET}
+                AND ($2::text[] IS NULL OR ${fold("p.principal_id")} = ANY($2::text[]))
+              ${recoveryPage} FOR UPDATE OF p ${claimApns ? "" : "SKIP LOCKED"}
            ), claimed AS (
-             UPDATE participants p SET notified_at = r.at FROM pending r
+             UPDATE participants p SET notified_at = CASE WHEN r.web THEN r.at ELSE p.notified_at END,
+                    apns_notified_at = ${claimApns ? "GREATEST(p.apns_notified_at, r.at)" : "COALESCE(p.apns_notified_at, p.notified_at, 0)"}
+               FROM pending r
               WHERE (p.tenant_id, p.session_id, p.principal_id) = (r.tenant_id, r.session_id, r.principal_id)
-             RETURNING r.session_id AS id, r.thread_ref, r.principal_id, r.title, r.seq, r.text
+             RETURNING r.session_id AS id, r.thread_ref, r.principal_id, r.title, r.seq, r.text, r.web, r.apns
            ) SELECT * FROM claimed ${live ? "" : "ORDER BY id, principal_id"}`,
           live
             ? [target, audience, tenant.id]
@@ -261,8 +278,13 @@ export function createSessionParticipants({
           principalId: r.principal_id as string,
           title: (r.title as string | null) ?? null,
           text: (r.text as string | null) ?? "",
+          web: r.web as boolean,
+          apns: r.apns as boolean,
         }));
-        if (claims.length && typeof enqueuePush === "function") await enqueuePush(client, claims);
+        if (typeof enqueuePush === "function") {
+          const web = claimApns && claims.some((c) => !c.web) ? claims.filter((c) => c.web) : claims;
+          if (web.length) await enqueuePush(client, web);
+        }
         return claims;
       });
     },

@@ -37,8 +37,11 @@ export function createAppMethods(
   | "restoreApp"
   | "renameApp"
   | "setAppDisplayName"
+  | "setAppIcon"
   | "setAppAlwaysOn"
   | "setAppEmbedAncestors"
+  | "setAppThumbnail"
+  | "appThumbnail"
   | "setAppPublic"
   | "setAppConnectors"
   | "ensureSeededApp"
@@ -187,11 +190,20 @@ export function createAppMethods(
     setAppDisplayName(id, displayName) {
       return deps.deploy.setAppDisplayName(id, displayName);
     },
+    setAppIcon(id, icon, actorId) {
+      return deps.deploy.setAppIcon(id, icon, actorId);
+    },
     setAppAlwaysOn(id, alwaysOn) {
       return deps.deploy.setAppAlwaysOn(id, alwaysOn);
     },
     setAppEmbedAncestors(id, embedAncestors) {
       return deps.deploy.setAppEmbedAncestors(id, embedAncestors);
+    },
+    setAppThumbnail(id, thumbnail, actor) {
+      return deps.deploy.setAppThumbnail(id, thumbnail, actor);
+    },
+    appThumbnail(id) {
+      return deps.deploy.appThumbnail(id);
     },
     setAppPublic(idOrName, isPublic, actor) {
       return deps.deploy.setAppPublic(idOrName, isPublic, actor);

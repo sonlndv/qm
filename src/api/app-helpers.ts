@@ -1,8 +1,8 @@
 import { recordAuditInBinding, type AuditEvent } from "../audit/audit-log.ts";
 import { recordErrorInBinding, type ErrorEvent } from "../admin/error-log.ts";
-import { randomUUID } from "node:crypto";
 import { type Tenant, ambientTenant } from "../tenants/context.ts";
 import { executesOnApprove, visibleCall } from "../core/orchestrator/approvals.ts";
+import { replayableRequest } from "../core/orchestrator/turn-helpers.ts";
 import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
 import type {
   PendingApproval,
@@ -12,34 +12,57 @@ import type {
   Principal,
   ScopeId,
   Session,
+  TurnRequest,
   TurnResult,
 } from "../types.ts";
 import { orgId as orgIdOf } from "../config.ts";
-import { isManageableCreationScope, parseScopeId, scopeId, personalScope } from "../types.ts";
+import {
+  actsAsScope,
+  isManageableCreationScope,
+  isSystemActor,
+  parseScopeId,
+  scopeId,
+  personalScope,
+} from "../types.ts";
 import { type ListOwnedOptions } from "../files/file-artifact-store.ts";
 import { isTerminal, RUN_WAIT_FALLBACK_MS, type Run, type SessionWatch } from "../runs/run-store.ts";
-import type { RunSignal } from "../runs/run-signal-store.ts";
+import type {
+  RunSignal,
+  SignalLookupRef,
+  SignalOutcome,
+  SignalReplayOutcome,
+  SteerResult,
+} from "../runs/run-signal-store.ts";
 import { deployRef, encodeRef, parseRef, skillRef } from "../acl/resource-ref.ts";
 import type { Skill } from "../skills/skill-store.ts";
-import type { CapabilityClaims, ScopeAuthorizationClaims } from "../auth/capability-token.ts";
+import {
+  scopeAuthorizationClaims,
+  type CapabilityClaims,
+  type ScopeAuthorizationClaims,
+} from "../auth/capability-token.ts";
+import { selfReadAudience } from "../auth/self-read-audience.ts";
+import { isSharedRoomSession, sessionVisibleTo } from "../sessions/session-rows.ts";
+import type { SessionSearchRoom } from "../sessions/session-store.ts";
+import { UNLISTED_SESSION_SURFACES } from "../../plugins/chassis/src/session-surfaces.ts";
 import {
   createCanReadScope,
   createCanManageScope,
   createCanWriteScope,
+  createCurrentScopeMembers,
   createIsCurrentSharedScopeMember,
   createManagesArtifactHome,
   createMembershipControlsScope,
   scopeMembershipSnapshot,
   type ScopeMembershipDeps,
 } from "../resolution/scope-membership.ts";
-import { samePerson } from "../directory/person.ts";
+import { personKey, samePerson } from "../directory/person.ts";
 import type { DirectoryMember } from "../directory/directory-store.ts";
 import { actorAssertionActive } from "../identity/identity-service.ts";
 import type { PublishedApp } from "../deploy/deploy-store.ts";
-import { reportFailureAs, swallow, swallowAs } from "../util/errors.ts";
+import { errMessage, reportFailureAs, swallow, swallowAs } from "../util/errors.ts";
 import { adminSessionUrl } from "../util/admin-links.ts";
-import { sessionTurnOrigin } from "../core/turn-origin.ts";
-import { loadsScopeContext } from "../resolution/context-filter.ts";
+import { isSessionTurn, sessionTurnOrigin, withMessageId } from "../core/turn-origin.ts";
+import { entitledScopes, isOwnScopeBotWork, loadsScopeContext } from "../resolution/context-filter.ts";
 import {
   openGroupViaSurface,
   resolveReachTarget,
@@ -59,7 +82,7 @@ import {
 } from "../projects/project-store.ts";
 
 import type { ParticipantScope } from "../sessions/session-store.ts";
-import type { App, AppDeps, ContextSummary, ProjectView, FileListPage } from "./app-types.ts";
+import type { App, AppDeps, ContextSummary, ProjectView, FileListPage, SessionViewer } from "./app-types.ts";
 import { toFileItem } from "./app-types.ts";
 import { SLACK } from "../surfaces/registry.ts";
 import { personLabel } from "../identity/person-names.ts";
@@ -172,6 +195,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     const visible = opts.viewer ? await approvalsVisibleToViewer(session, opts.viewer, candidates) : candidates;
     return visible.map(({ key, record: r }) => ({
       requestId: key,
+      sessionId,
       command: r.command,
       reason: r.reason ?? "requires approval",
       ...(r.matched ? { matched: r.matched } : {}),
@@ -322,13 +346,142 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return (await managedProjectMemberships([scope], principalId)).get(scope);
   }
 
-  async function sessionsForViewer(viewer: Pick<CapabilityClaims, "actorId" | "botActor">): Promise<Session[]> {
-    const sessions = await deps.sessions.listByParticipant(viewer.actorId, { botActor: viewer.botActor });
+  async function authorizesAudienceScope(capability: CapabilityClaims, roomScope: ScopeId): Promise<boolean> {
+    if (roomScope === capability.scopeId) {
+      return app.authorizesCapabilityScope(scopeAuthorizationClaims(capability));
+    }
+    await deps.identity.refresh?.();
+    if (!deps.identity.isInternal(deps.identity.classify(capability.actorId))) return false;
+    return app.belongsToScope(capability.actorId, roomScope);
+  }
+
+  async function sessionAudienceFor(viewer: SessionViewer): Promise<{
+    inOwnPrivate: boolean;
+    roomScope?: ScopeId;
+    internalRoom: boolean;
+    onlySessionId?: string;
+    room?: SessionSearchRoom;
+  } | null> {
+    if (!("scopeId" in viewer)) return { inOwnPrivate: true, internalRoom: false };
+    const { inOwnPrivate, roomScope } = selfReadAudience(viewer, viewer.actorId);
+    if (inOwnPrivate) return { inOwnPrivate: true, internalRoom: false };
+    if (!roomScope) return null;
+    if (!(await authorizesAudienceScope(viewer, roomScope))) return null;
+    const { internalRoom } = await roomAudience(viewer);
+    if (!internalRoom && !viewer.sessionId) return null;
+    const { kind, ref } = parseScopeId(roomScope);
+    const shared = kind === "group" && projectIdFromGroupRef(ref) !== null ? "all" : "surface";
+    const otherSessions: SessionSearchRoom["otherSessions"] = internalRoom ? shared : "none";
+    return {
+      inOwnPrivate: false,
+      roomScope,
+      internalRoom,
+      ...(!internalRoom ? { onlySessionId: viewer.sessionId } : {}),
+      room: { scopeId: roomScope, sessionId: viewer.sessionId, otherSessions },
+    };
+  }
+
+  function isPrivateWebRoomSession(
+    session: Pick<Session, "id" | "threadRef" | "surface">,
+    audience: { room?: SessionSearchRoom },
+  ): boolean {
+    const room = audience.room;
+    if (!room || room.otherSessions === "all" || session.id === room.sessionId) return false;
+    return room.otherSessions === "none" || !isSharedRoomSession(session);
+  }
+
+  async function liveInternalMembers(roomScope: ScopeId): Promise<Principal[] | null> {
+    const { kind, ref } = parseScopeId(roomScope);
+    const liveMembers = await currentCompleteMembers(roomScope);
+    if (liveMembers?.length) return liveMembers;
+    if (
+      (kind === "channel" || kind === "group") &&
+      ((kind === "group" && deps.projects?.recognizes(ref)) ||
+        (await deps.directory.rosterCoversAudience?.(ref, kind)) !== undefined)
+    )
+      return null;
+    return [];
+  }
+
+  async function roomAudience(capability: CapabilityClaims) {
+    const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(capability, capability.actorId);
+    const denied = { internalRoom: false, members: [], audienceSets: async () => [] };
+    if (!inOwnPrivate && !internalRoom) return denied;
+    try {
+      const liveMembers = roomScope ? await liveInternalMembers(roomScope) : [];
+      if (liveMembers === null) return denied;
+      const signedAndLive = new Map<string, Principal>();
+      for (const member of [...(capability.members ?? []), ...liveMembers])
+        signedAndLive.set(personKey(member.id), member);
+      const actor = { id: capability.actorId, type: "internal" } as const;
+      const includeActor = !signedAndLive.has(personKey(actor.id));
+      if (includeActor && !isSystemActor(actor.id)) signedAndLive.set(personKey(actor.id), actor);
+      const audience = [...signedAndLive.values()];
+      const entitle = entitledScopes(isOwnScopeBotWork(capability));
+      const orgScope = scopeId("org", orgIdOf());
+      return {
+        internalRoom: true,
+        members: includeActor && isSystemActor(actor.id) ? [...audience, actor] : audience,
+        audienceSets: async () =>
+          roomScope && liveMembers.length && capability.members?.length && (await membershipControlsScope(roomScope))
+            ? audience.map((member) => new Set(entitle(member, roomScope, orgScope)))
+            : [],
+      };
+    } catch (error) {
+      return reportFailureAs("resolve room audience", denied)(error);
+    }
+  }
+
+  async function roomAudienceSets(capability: CapabilityClaims) {
+    const { internalRoom, audienceSets } = await roomAudience(capability);
+    return { internalRoom, audienceSets: await audienceSets() };
+  }
+
+  function grantsReachRoom(
+    ownerScopeId: ScopeId,
+    grants: readonly Grant[],
+    roomScope: ScopeId,
+    internalRoom: boolean,
+    audienceSets: readonly ReadonlySet<ScopeId>[],
+  ): boolean {
+    const orgScope = scopeId("org", orgIdOf());
+    if (grants.some((g) => g.granteeScopeId === roomScope || (internalRoom && g.granteeScopeId === orgScope))) {
+      return true;
+    }
+    if (!internalRoom || audienceSets.length < 2) return false;
+    const granteeSet = new Set(grants.map((g) => g.granteeScopeId));
+    return (
+      grants.some((g) => audienceSets.some((scopes) => scopes.has(g.granteeScopeId))) &&
+      audienceSets.every((scopes) => scopes.has(ownerScopeId) || [...scopes].some((scope) => granteeSet.has(scope)))
+    );
+  }
+
+  async function sessionsForViewer(viewer: SessionViewer): Promise<Session[]> {
+    const audience = await sessionAudienceFor(viewer);
+    if (!audience) return [];
+    if (audience.onlySessionId) {
+      const session = await sessionForViewer(audience.onlySessionId, viewer.actorId);
+      if (
+        !session ||
+        session.ephemeral ||
+        (session.surface !== undefined && UNLISTED_SESSION_SURFACES.has(session.surface)) ||
+        session.scopeId !== audience.roomScope ||
+        !sessionVisibleTo(viewer, session)
+      )
+        return [];
+      return [session];
+    }
+    const sessions = await deps.sessions.listByParticipant(viewer.actorId, {
+      botActor: viewer.botActor,
+      ...(audience.roomScope ? { scopeId: audience.roomScope } : {}),
+    });
     const allowed = await managedProjectMemberships(
       sessions.map((session) => session.scopeId),
       viewer.actorId,
     );
-    return sessions.filter((session) => allowed.get(session.scopeId) !== false);
+    return sessions.filter(
+      (session) => !isPrivateWebRoomSession(session, audience) && allowed.get(session.scopeId) !== false,
+    );
   }
 
   async function scopesForViewer(principalId: string): Promise<ParticipantScope[]> {
@@ -421,22 +574,61 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     ownScopeBotWork: boolean,
     opts?: ListOwnedOptions,
     inScope?: ScopeId,
+    capability?: CapabilityClaims | null,
   ): Promise<FileListPage> {
-    const myScopes = await currentResourceScopesForViewer(principalId, ownScopeBotWork);
-    const handles = await deps.acl.handlesFor(tenant, myScopes);
-    const page = await deps.files.listDocuments(
-      myScopes,
-      handles.map((h) => ({ ownerScopeId: h.ownerScopeId, id: h.fileId })),
-      {
+    const toRefs = (handles: ReadonlyArray<{ ownerScopeId: ScopeId; fileId: string }>) =>
+      handles
+        .filter((h) => loadsScopeContext(principalId, h.ownerScopeId, ownScopeBotWork))
+        .map((h) => ({ ownerScopeId: h.ownerScopeId, id: h.fileId }));
+    const toPage = (
+      page: Awaited<ReturnType<typeof deps.files.listDocuments>>,
+      isOwned: (ownerScopeId: ScopeId) => boolean,
+    ): FileListPage => ({
+      owned: page.files.filter((f) => isOwned(f.ownerScopeId)).map(toFileItem),
+      shared: page.files.filter((f) => !isOwned(f.ownerScopeId)).map(toFileItem),
+      ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+    });
+    const { inOwnPrivate, roomScope } = selfReadAudience(capability, principalId);
+    if (inOwnPrivate) {
+      const myScopes = await currentResourceScopesForViewer(principalId, ownScopeBotWork);
+      const handles = await deps.acl.handlesFor(tenant, myScopes);
+      const ownedScopes = new Set(myScopes);
+      return toPage(
+        await deps.files.listDocuments(myScopes, toRefs(handles), {
+          ...opts,
+          ...(inScope ? { createdInScope: inScope } : {}),
+        }),
+        (ownerScopeId) => ownedScopes.has(ownerScopeId),
+      );
+    }
+    if (!roomScope || (inScope && inScope !== roomScope) || !(await authorizesAudienceScope(capability!, roomScope))) {
+      return { owned: [], shared: [] };
+    }
+    const orgScope = scopeId("org", orgIdOf());
+    const { internalRoom: effectiveInternal, audienceSets } = await roomAudienceSets(capability!);
+    const granteeScopeIds = effectiveInternal
+      ? [...new Set([roomScope, orgScope, ...audienceSets.flatMap((scopes) => [...scopes])])]
+      : [roomScope];
+    const fileGrants = (await deps.acl.find(tenant, { granteeScopeIds })).filter(
+      (g) => parseRef(g.ref).kind === "file" && loadsScopeContext(principalId, g.ownerScopeId, ownScopeBotWork),
+    );
+    const byFile = Map.groupBy(fileGrants, (g) => `${g.ownerScopeId}\n${g.ref}`);
+    const refs = [...byFile.values()]
+      .filter((grants) => grantsReachRoom(grants[0]!.ownerScopeId, grants, roomScope, effectiveInternal, audienceSets))
+      .map((grants) => ({ ownerScopeId: grants[0]!.ownerScopeId, id: grants[0]!.ref }));
+    const readableScopes = effectiveInternal ? [roomScope, orgScope] : [roomScope];
+    return toPage(
+      await deps.files.listDocuments(readableScopes, refs, {
         ...opts,
         ...(inScope ? { createdInScope: inScope } : {}),
+      }),
+      (ownerScopeId) => {
+        if (ownerScopeId === roomScope) return true;
+        if (ownScopeBotWork) return false;
+        const parsed = parseScopeId(ownerScopeId);
+        return parsed.kind === "personal" && samePerson(parsed.ref, principalId);
       },
     );
-    return {
-      owned: page.files.filter((f) => myScopes.includes(f.ownerScopeId)).map(toFileItem),
-      shared: page.files.filter((f) => !myScopes.includes(f.ownerScopeId)).map(toFileItem),
-      ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
-    };
   }
 
   async function currentResourceScopesForViewer(principalId: string, ownScopeBotWork: boolean): Promise<ScopeId[]> {
@@ -497,6 +689,10 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       return canReadScope(principalId, targetScope);
     }
 
+    function ownerReaches(principalId: string, owner: ScopeId): Promise<boolean> {
+      return (parseScopeId(owner).kind === "persona" ? canReadScope : canAccessCurrentScope)(principalId, owner);
+    }
+
     async function canUseWriteGrant(principalId: string, targetScope: ScopeId): Promise<boolean> {
       const { kind, ref } = parseScopeId(targetScope);
       const publicChannel = kind === "channel" && (await channelPrivacy(ref)) === false;
@@ -521,7 +717,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
         canRead = true;
       }
       if (canRead) return "read";
-      return (await canAccessCurrentScope(principalId, d.ownerScopeId)) ? "read" : null;
+      return (await ownerReaches(principalId, d.ownerScopeId)) ? "read" : null;
     }
 
     return {
@@ -531,6 +727,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       managesArtifactHome,
       canAccessCurrentScope,
       canUseWriteGrant,
+      ownerReaches,
       appPermission,
     };
   }
@@ -577,10 +774,12 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   const principalIsCurrentSharedScopeMember = createIsCurrentSharedScopeMember(scopeMembershipDeps);
 
   const membershipControlsScope = createMembershipControlsScope(scopeMembershipDeps);
+  const currentCompleteMembers = createCurrentScopeMembers(scopeMembershipDeps, true);
 
   async function authorizesCapabilityScope(claims: ScopeAuthorizationClaims): Promise<boolean> {
+    await deps.identity.refresh?.();
+    if (!deps.identity.isInternal(deps.identity.classify(claims.actorId))) return false;
     const { kind, ref } = parseScopeId(claims.scopeId);
-    if (kind === "channel" && !deps.identity.isInternal(deps.identity.classify(claims.actorId))) return false;
     const privateChannel =
       kind === "channel" && (await deps.directory.channelPrivacy?.(ref).catch(() => undefined)) === true;
     const capabilityMembership = privateChannel
@@ -596,6 +795,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     if (
       (kind === "channel" &&
         !(
+          actsAsScope(claims.actorId, claims.scopeId) ||
           attestedBot ||
           (capabilityMembership ?? (await principalCanAccessCurrentScope(claims.actorId, claims.scopeId)))
         )) ||
@@ -704,7 +904,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     if (await principalCanWriteScope(principalId, d.ownerScopeId)) return "write";
     const granted = await artifactGrantPermission(d.ownerScopeId, encodeRef(deployRef(d.id)), principalId);
     if (granted) return granted;
-    return (await principalCanAccessCurrentScope(principalId, d.ownerScopeId)) ? "read" : null;
+    return (await live.ownerReaches(principalId, d.ownerScopeId)) ? "read" : null;
   }
 
   async function principalCanReadApp(d: PublishedApp, principalId: string): Promise<boolean> {
@@ -729,18 +929,8 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return live.appPermission(d, principalId, () => appGrants(ambientTenant(), [d]));
   }
 
-  async function appPermissions(
-    tenant: Tenant,
-    publishedApps: readonly AppAccess[],
-    principalId: string,
-  ): Promise<Array<"read" | "write" | null>> {
-    if (!principalId || !publishedApps.length) return publishedApps.map(() => null);
-    const grants = await appGrants(tenant, publishedApps);
-    const scopes = [
-      ...publishedApps.flatMap((d) => [d.ownerScopeId, ...(d.createdInScope ? [d.createdInScope] : [])]),
-      ...grants.map((g) => g.granteeScopeId),
-    ];
-    const rules = scopeRules(
+  async function snapshotRules(tenant: Tenant, principalId: string, scopes: readonly ScopeId[]) {
+    return scopeRules(
       await scopeMembershipSnapshot(
         {
           directory: deps.directory,
@@ -759,6 +949,35 @@ export function createAppHelpers(deps: AppDeps, app: App) {
         scopes,
       ),
     );
+  }
+
+  async function belongsToScopes(
+    tenant: Tenant,
+    principalId: string,
+    scopes: readonly ScopeId[],
+  ): Promise<Map<ScopeId, boolean>> {
+    const unique = [...new Set(scopes)];
+    if (unique.length === 0) return new Map();
+    const rules = await snapshotRules(tenant, principalId, unique);
+    return new Map(
+      await Promise.all(
+        unique.map(async (scope) => [scope, await rules.canAccessCurrentScope(principalId, scope)] as const),
+      ),
+    );
+  }
+
+  async function appPermissions(
+    tenant: Tenant,
+    publishedApps: readonly AppAccess[],
+    principalId: string,
+  ): Promise<Array<"read" | "write" | null>> {
+    if (!principalId || !publishedApps.length) return publishedApps.map(() => null);
+    const grants = await appGrants(tenant, publishedApps);
+    const scopes = [
+      ...publishedApps.flatMap((d) => [d.ownerScopeId, ...(d.createdInScope ? [d.createdInScope] : [])]),
+      ...grants.map((g) => g.granteeScopeId),
+    ];
+    const rules = await snapshotRules(tenant, principalId, scopes);
     const byResource = Map.groupBy(grants, resourceKey);
     return Promise.all(
       publishedApps.map((d) =>
@@ -805,9 +1024,10 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     });
   }
 
-  async function syncLinkedProjectRosters(): Promise<void> {
+  async function syncLinkedProjectRosters(channelIds?: ReadonlySet<string>): Promise<void> {
     if (!deps.projects) return;
     for (const project of await deps.projects.listLinked().catch(() => [])) {
+      if (channelIds && (!project.slackChannel || !channelIds.has(project.slackChannel.channelId))) continue;
       await syncProjectChannelRoster(project, "directory-sync").catch((err) =>
         swallow(`projects: channel roster sync for ${project.id}`, err),
       );
@@ -822,64 +1042,166 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     }
   }
 
-  async function steerRun(
-    run: Run,
-    signal: RunSignal,
-    queuedRunId?: string,
-  ): Promise<{ sent: boolean; terminal?: boolean; drained?: boolean; replayRunId?: string }> {
-    const sent = queuedRunId
-      ? await deps.runs.steerQueued(queuedRunId, run.id, signal, deps.signals!)
-      : await deps.signals!.send(run.id, signal);
-    if (!sent) return { sent };
-    const after = await deps.runs.get(run.id);
-    if (after && !isTerminal(after.status)) return { sent };
-    const own = (await replayOrphanedRunSignals(run.id)).find((drained) => drained.signal.ts === signal.ts);
+  async function ownedSignalRun(
+    dedupeKey: string,
+    threadRef: string,
+  ): Promise<{ runId: string } | { mismatch: true } | undefined> {
+    const ownerRunId = await deps.signals?.runForDedupeKey(dedupeKey);
+    if (!ownerRunId) return undefined;
+    const recorded = await deps.signals?.outcome(ownerRunId, { dedupeKey });
+    const signalThread = recorded?.threadRef ?? (await deps.runs.get(ownerRunId))?.sessionId;
+    return signalThread === threadRef ? { runId: ownerRunId } : { mismatch: true };
+  }
+  async function resolveSteeredSignal(
+    runId: string,
+    ref: SignalLookupRef,
+  ): Promise<
+    | { terminal: false }
+    | {
+        terminal: true;
+        outcome?: SignalOutcome;
+        deferred?: "pending_approval" | "project_version_changed";
+        error?: unknown;
+      }
+  > {
+    const after = await deps.runs.get(runId);
+    if (after && !isTerminal(after.status)) return { terminal: false };
+    const { errors, deferred } = await replayOrphanedRunSignals(runId);
+    const outcome = await deps.signals!.outcome(runId, ref);
+    const id = outcome?.id ?? ("id" in ref ? ref.id : undefined);
+    const deferredReason = id ? deferred.get(id) : undefined;
     return {
-      sent,
       terminal: true,
-      drained: Boolean(own),
-      ...(own?.replayRunId ? { replayRunId: own.replayRunId } : {}),
+      ...(outcome ? { outcome } : {}),
+      ...(deferredReason ? { deferred: deferredReason } : {}),
+      ...(id && (!outcome || outcome.status === "pending") && errors.has(id) ? { error: errors.get(id) } : {}),
     };
   }
-  async function replayOrphanedRunSignals(runId: string): Promise<Array<{ signal: RunSignal; replayRunId?: string }>> {
-    if (!deps.signals) return [];
-    const drained: Array<{ signal: RunSignal; replayRunId?: string }> = [];
-    const completed = await deps.runs.get(runId);
-    if (completed && isSubagentThreadRef(completed.sessionId)) {
-      const signals = deps.signals;
-      if ((await signals.pending(runId)).length === 0) return drained;
-      return deps.advisoryLock.withLock(`run-signal-replay:${runId}`, async () => {
-        for (const { id, signal } of await signals.pending(runId)) {
-          if (signal.kind === "abort" || signal.kind === "client_result" || !signal.text?.trim()) {
-            await signals.acknowledge(runId, id);
+  async function resolveSteerOutcome(runId: string, ref: SignalLookupRef): Promise<SteerResult> {
+    const resolved = await resolveSteeredSignal(runId, ref);
+    if (!resolved.terminal) return { sent: true };
+    if (resolved.error) throw resolved.error;
+    const status = resolved.outcome?.status;
+    if (status === "consumed") return { sent: true, terminal: true, outcome: "consumed" };
+    if (status === "replayed" || status === "pending") return { sent: true, terminal: true, outcome: "replayed" };
+    return { sent: true, terminal: true, outcome: "refused" };
+  }
+  async function resolveDedupedSteer(
+    dedupeKey: string,
+    threadRef: string,
+  ): Promise<SteerResult | { mismatch: true } | undefined> {
+    const matched = await ownedSignalRun(dedupeKey, threadRef);
+    if (!matched || "mismatch" in matched) return matched;
+    return resolveSteerOutcome(matched.runId, { dedupeKey });
+  }
+  async function steerRun(run: Run, sent: RunSignal, queuedRunId?: string): Promise<SteerResult> {
+    const request = sent.request;
+    const signal = request?.origin
+      ? { ...sent, request: { ...request, origin: withMessageId(request.origin, isSessionTurn(request)) } }
+      : sent;
+    const signalId = queuedRunId
+      ? await deps.runs.steerQueued(queuedRunId, run.id, signal, deps.signals!)
+      : await deps.signals!.send(run.id, signal);
+    if (signalId) return resolveSteerOutcome(run.id, { id: signalId });
+    if (signal.dedupeKey) {
+      const prior = await resolveDedupedSteer(signal.dedupeKey, run.sessionId);
+      if (prior && "sent" in prior) return prior;
+    }
+    return { sent: false };
+  }
+  async function replayOrphanedRunSignals(runId: string): Promise<{
+    errors: Map<string, unknown>;
+    deferred: Map<string, "pending_approval" | "project_version_changed">;
+  }> {
+    const empty = {
+      errors: new Map<string, unknown>(),
+      deferred: new Map<string, "pending_approval" | "project_version_changed">(),
+    };
+    if (!deps.signals) return empty;
+    const signals = deps.signals;
+    if ((await signals.pending(runId)).length === 0) return empty;
+    return deps.advisoryLock.withLock(`run-signal-replay:${runId}`, async () => {
+      const errors = new Map<string, unknown>();
+      const deferred = new Map<string, "pending_approval" | "project_version_changed">();
+      const pending = await signals.pending(runId);
+      if (pending.length === 0) return { errors, deferred };
+      const completed = await deps.runs.get(runId);
+      for (let i = 0; i < pending.length; i++) {
+        const { id, signal } = pending[i]!;
+        try {
+          if (
+            signal.kind === "abort" ||
+            signal.kind === "client_result" ||
+            (!signal.text?.trim() && !signal.request?.attachments?.length && !signal.request?.approval)
+          ) {
+            await signals.acknowledge(runId, id, { kind: "dropped" });
             continue;
           }
-          let replayRunId: string | undefined;
-          const dedupKey = `session-signal:${runId}:${id}`;
+          const dedupKey = `signal-replay:${runId}:${id}`;
+          let outcome: SignalReplayOutcome;
+          let turnRequest: TurnRequest | undefined;
           if (signal.request) {
             const {
-              approval: _ap,
+              approval,
               redeliveryKey: _redeliveryKey,
               clientTools: _clientTools,
               desktopClientId: _desktopClientId,
               ...base
             } = signal.request;
-            const prior = completed.request;
-            const inheritedOptions = {
-              ...(base.model === undefined && prior.model !== undefined ? { model: prior.model } : {}),
-              ...(base.thinkingLevel === undefined && prior.thinkingLevel !== undefined
-                ? { thinkingLevel: prior.thinkingLevel }
-                : {}),
-              ...(base.fastMode === undefined && prior.fastMode !== undefined ? { fastMode: prior.fastMode } : {}),
-              ...(base.timezone === undefined && prior.timezone !== undefined ? { timezone: prior.timezone } : {}),
+            const prior = completed?.request;
+            turnRequest = approval
+              ? { ...base, approval, async: true }
+              : {
+                  ...base,
+                  ...(base.model === undefined && prior?.model !== undefined ? { model: prior.model } : {}),
+                  ...(base.thinkingLevel === undefined && prior?.thinkingLevel !== undefined
+                    ? { thinkingLevel: prior.thinkingLevel }
+                    : {}),
+                  ...(base.fastMode === undefined && prior?.fastMode !== undefined ? { fastMode: prior.fastMode } : {}),
+                  ...(base.timezone === undefined && prior?.timezone !== undefined ? { timezone: prior.timezone } : {}),
+                  async: true,
+                  idempotencyKey: dedupKey,
+                };
+          } else if (completed && !isSubagentThreadRef(completed.sessionId) && signal.text?.trim()) {
+            const {
+              attachments: _attachments,
+              displayText: _display,
+              envelopeWrapped: _wrapped,
+              ...base
+            } = replayableRequest(completed.request);
+            turnRequest = {
+              ...base,
+              text: signal.text,
+              origin: withMessageId(completed.request.origin, false, true),
+              async: true,
+              idempotencyKey: dedupKey,
             };
-            const replayed = await app.turn(
-              { ...base, ...inheritedOptions, async: true, idempotencyKey: dedupKey },
-              { signalDedupKey: dedupKey },
-            );
-            replayRunId = replayed.runId;
-            if (!replayRunId && replayed.status !== "refused") continue;
-          } else {
+          }
+          if (turnRequest) {
+            let replayed = await app.turn(turnRequest, { signalDedupKey: dedupKey });
+            if (replayed.refusalKind === "project_version_changed")
+              replayed = await app.turn(turnRequest, { signalDedupKey: dedupKey });
+            if (replayed.refusalKind === "project_version_changed") {
+              for (let j = i; j < pending.length; j++) deferred.set(pending[j]!.id, "project_version_changed");
+              console.warn(
+                `[signals] orphaned ${signal.kind} ${id} for run ${runId} deferred (project_version_changed)`,
+              );
+              break;
+            }
+            if (!turnRequest.approval && replayed.status === "pending_approval") {
+              deferred.set(id, "pending_approval");
+              console.warn(`[signals] orphaned ${signal.kind} ${id} for run ${runId} deferred (pending_approval)`);
+              continue;
+            }
+            if (replayed.status === "queued") {
+              outcome = { kind: "replayed", ...(replayed.runId ? { runId: replayed.runId } : {}) };
+            } else {
+              outcome = { kind: "result", result: replayed };
+              console.warn(
+                `[signals] orphaned ${signal.kind} for run ${runId} not replayed (${replayed.status}): ${replayed.reason ?? ""}`,
+              );
+            }
+          } else if (completed && isSubagentThreadRef(completed.sessionId) && signal.text?.trim()) {
             const {
               approval: _approval,
               attachments: _attachments,
@@ -901,87 +1223,21 @@ export function createAppHelpers(deps: AppDeps, app: App) {
               dedupKey,
               maxAttempts: deps.maxAttempts,
             });
-            replayRunId = run.id;
+            outcome = { kind: "replayed", runId: run.id };
+          } else {
+            console.warn(
+              `[signals] orphaned requestless ${signal.kind} for missing run ${runId} dropped: ${signal.text?.slice(0, 120) ?? ""}`,
+            );
+            outcome = { kind: "dropped" };
           }
-          await signals.acknowledge(runId, id);
-          drained.push({ signal, ...(replayRunId ? { replayRunId } : {}) });
-        }
-        return drained;
-      });
-    }
-    for (const signal of await deps.signals.takePending(runId)) {
-      if (signal.kind === "abort" || signal.kind === "client_result") continue;
-      if (signal.request?.approval) {
-        let replayRunId: string | undefined;
-        try {
-          const { redeliveryKey: _redeliveryKey, clientTools: _clientTools, ...decision } = signal.request;
-          replayRunId = (await app.turn({ ...decision, async: true })).runId;
-        } catch (err) {
-          swallow(`signals: approval-decision replay for run ${runId}`, err);
-        }
-        drained.push({ signal, ...(replayRunId ? { replayRunId } : {}) });
-        continue;
-      }
-      let replayRunId: string | undefined;
-      let replayOutcomeKnown = true;
-      if (signal.request) {
-        try {
-          const {
-            approval: _ap,
-            redeliveryKey: _redeliveryKey,
-            clientTools: _clientTools,
-            desktopClientId: _desktopClientId,
-            ...base
-          } = signal.request;
-          const prior = (await deps.runs.get(runId))?.request;
-          const inheritedOptions = {
-            ...(base.model === undefined && prior?.model !== undefined ? { model: prior.model } : {}),
-            ...(base.thinkingLevel === undefined && prior?.thinkingLevel !== undefined
-              ? { thinkingLevel: prior.thinkingLevel }
-              : {}),
-            ...(base.fastMode === undefined && prior?.fastMode !== undefined ? { fastMode: prior.fastMode } : {}),
-            ...(base.timezone === undefined && prior?.timezone !== undefined ? { timezone: prior.timezone } : {}),
-          };
-          const replayed = await app.turn(
-            { ...base, ...inheritedOptions, async: true },
-            { signalDedupKey: `steer-replay:${runId}:${signal.ts ?? signal.dedupeKey ?? randomUUID()}` },
-          );
-          replayRunId = replayed.runId;
-        } catch (err) {
-          replayOutcomeKnown = false;
-          swallow(`signals: orphaned-signal replay for run ${runId}`, err);
+          await signals.acknowledge(runId, id, outcome);
+        } catch (error) {
+          errors.set(id, error);
+          console.warn(`[signals] orphaned ${signal.kind} ${id} for run ${runId} replay failed: ${errMessage(error)}`);
         }
       }
-      if (!replayRunId && replayOutcomeKnown && signal.text?.trim()) {
-        const orphanRun = await deps.runs.get(runId);
-        if (orphanRun) {
-          try {
-            const {
-              displayText: _d,
-              attachments: _a,
-              approval: _ap,
-              clientTools: _clientTools,
-              desktopClientId: _desktopClientId,
-              ...base
-            } = orphanRun.request;
-            const { run: fresh } = await deps.runs.enqueue({
-              sessionId: orphanRun.sessionId,
-              request: { ...base, text: signal.text },
-            });
-            replayRunId = fresh.id;
-          } catch (err) {
-            swallow(`signals: requestless orphaned-steer replay for run ${runId}`, err);
-          }
-        }
-      }
-      if (!replayRunId) {
-        console.warn(
-          `[signals] orphaned ${signal.kind} for terminal run ${runId} could not be replayed — dropped: ${signal.text?.slice(0, 120) ?? ""}`,
-        );
-      }
-      drained.push({ signal, ...(replayRunId ? { replayRunId } : {}) });
-    }
-    return drained;
+      return { errors, deferred };
+    });
   }
 
   return {
@@ -1004,6 +1260,12 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     projectsForViewer,
     managedProjectMembership,
     managedProjectMemberships,
+    authorizesAudienceScope,
+    isPrivateWebRoomSession,
+    roomAudience,
+    roomAudienceSets,
+    grantsReachRoom,
+    sessionAudienceFor,
     sessionsForViewer,
     sessionForViewer,
     contextsFor,
@@ -1026,11 +1288,15 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     artifactGrantPermission,
     principalCanReadApp,
     principalGitPermission,
+    belongsToScopes,
     appPermissions,
     refreshSurfaceDirectory,
     reconcileProjectMember,
     syncProjectChannelRoster,
     syncLinkedProjectRosters,
+    ownedSignalRun,
+    resolveSteeredSignal,
+    resolveDedupedSteer,
     replayOrphanedRunSignals,
     steerRun,
   };

@@ -42,7 +42,7 @@ import { cardsShownInSession } from "../session-approval-cards.ts";
 import { sendJson, sendProblem } from "../http.ts";
 import { resolveBranding } from "../../resolution/branding.ts";
 import { isOwnScopeBotWork, loadsScopeContext } from "../../resolution/context-filter.ts";
-import { audit, isObj, orgScope, resolveSelfRead } from "./shared.ts";
+import { audit, isObj, orgScope, requirePersonAuthority, resolveSelfRead } from "./shared.ts";
 import { selfReadAudience } from "../../auth/self-read-audience.ts";
 import {
   UI_STATE_KEY_PATTERN,
@@ -114,7 +114,7 @@ async function suggestNextPrompt(ctx: ApiCtx): Promise<void> {
   if (typeof principalId !== "string" || !principalId) {
     return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
   }
-  const out = await app.suggestNextPrompt(ctx.params.id!, principalId);
+  const out = await app.suggestNextPrompt(tenantOf(ctx), ctx.params.id!, principalId);
   if (!out) return sendJson(res, 404, { error: "not_found" });
   return sendJson(res, 200, out);
 }
@@ -306,10 +306,10 @@ async function getAgentConversation(ctx: ApiCtx): Promise<void> {
       message: "tailTurns and beforeSeq must be positive integers, sinceSeq a non-negative one",
     });
   }
-  const { inOwnPrivate, roomScope } = selfReadAudience(capability, capability.actorId);
-  const fireScope = inOwnPrivate ? "accessible" : (roomScope ?? "none");
-  const found = await app.getSessionForViewer(ctx.params.id!, { ...capability, fireScope }, window);
-  if (!found) return sendJson(res, 404, { error: "not_found", message: "not a conversation you can see" });
+  const found = await app.getSessionForViewer(ctx.params.id!, capability, window);
+  if (!found) {
+    return sendJson(res, 404, { error: "not_found", message: "not a conversation you can see" });
+  }
   return sendJson(res, 200, {
     session: agentConversation(found.session),
     items: found.items.filter((item) => AGENT_TRANSCRIPT_KINDS.has(item.kind)).map(compactItem),
@@ -380,6 +380,7 @@ async function listFiles(ctx: ApiCtx): Promise<void> {
     },
     scope ? (scope as ScopeId) : undefined,
     isOwnScopeBotWork(capability),
+    capability,
   );
   return sendJson(res, 200, page);
 }
@@ -468,6 +469,29 @@ async function patchAgentConversation(ctx: ApiCtx): Promise<void> {
       ...(patch.title !== undefined ? { title: patch.title } : {}),
     },
   });
+}
+
+async function deleteAgentConversation(ctx: ApiCtx): Promise<void> {
+  const { res, app, capability } = ctx;
+  if (!capability) {
+    return sendJson(res, 401, { error: "capability_required", message: "this endpoint is for the agent self-API" });
+  }
+  if (!selfReadAudience(capability, capability.actorId).inOwnPrivate) {
+    return sendJson(res, 404, { error: "not_found", message: "not a conversation in your own personal context" });
+  }
+  if (!requirePersonAuthority(ctx)) return;
+  const { signOff, held } = routeSignOff(ctx);
+  const outcome = await app.deleteSession(tenantOf(ctx), ctx.params.id!, capability.actorId, signOff);
+  if (held()) return;
+  if (outcome === "not_found")
+    return sendJson(res, 404, { error: "not_found", message: "not a conversation in your own personal context" });
+  if (outcome === "in_flight")
+    return sendJson(res, 409, {
+      error: "in_flight",
+      message:
+        "A turn is running or queued in that conversation, one of its subagents or a side chat, so nothing was deleted. Retry once it has finished or been stopped; a turn cannot delete the conversation it is running in.",
+    });
+  return sendJson(res, 200, { deleted: true });
 }
 
 const DEFAULT_SESSION_PAGE = 50;
@@ -651,7 +675,7 @@ async function selfMemory(ctx: ApiCtx): Promise<void> {
     method === "GET" ? url.searchParams.get("principalId") : (body as { principalId?: unknown }).principalId;
   if (typeof principalId !== "string" || !principalId)
     return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
-  const memory = memoryForRequest(ctx, principalId);
+  const memory = memoryForRequest(ctx, method === "GET" ? "read" : "write", principalId);
   if (!memory) return sendJson(res, 404, { error: "not_found" });
   const scope = makeScopeId("personal", principalId);
   const by: MemoryAuthority = { actorId: principalId, context: "self" };
@@ -672,7 +696,7 @@ async function selfMemory(ctx: ApiCtx): Promise<void> {
 async function listAgentApis(ctx: ApiCtx): Promise<void> {
   const { res, deps, capability } = ctx;
   if (!capability) return sendJson(res, 401, { error: "unauthorized", message: "agent capability token required" });
-  const admin: { isAdmin: boolean; role?: string } = deps.admin
+  const admin: { isAdmin: boolean; role?: string; developer?: true } = deps.admin
     ? await deps.admin
         .adminStatusOf(tenantOf(ctx), { id: capability.actorId, type: "internal" })
         .catch(() => ({ isAdmin: false }))
@@ -688,7 +712,11 @@ async function listAgentApis(ctx: ApiCtx): Promise<void> {
     200,
     renderAgentApis(
       capability,
-      { isAdmin: admin.isAdmin, ...(admin.role ? { role: admin.role } : {}) },
+      {
+        isAdmin: admin.isAdmin,
+        ...(admin.role ? { role: admin.role } : {}),
+        ...(admin.developer ? { developer: true } : {}),
+      },
       {
         swarmsEnabled: Boolean(await ctx.app.swarms?.authorizes(capability)),
         personasEnabled: Boolean(await ctx.app.personas?.enabledFor(capability.actorId)),
@@ -715,9 +743,9 @@ type AgentMemoryHandler = (
 ) => Promise<void>;
 
 const agentMemory =
-  (handle: AgentMemoryHandler) =>
+  (operation: "read" | "write", handle: AgentMemoryHandler) =>
   async (ctx: ApiCtx): Promise<void> => {
-    const memory = memoryForRequest(ctx);
+    const memory = memoryForRequest(ctx, operation);
     const { res, body, capability } = ctx;
     if (!capability) return sendJson(res, 401, { error: "unauthorized", message: "agent capability token required" });
     if (!memory) return sendJson(res, 404, { error: "not_found" });
@@ -739,7 +767,7 @@ function sendProviderProblem(res: ApiCtx["res"], problems: MemoryProviderProblem
   });
 }
 
-const searchMemory = agentMemory(async (ctx, memory, capability) => {
+const searchMemory = agentMemory("read", async (ctx, memory, capability) => {
   const { res, body } = ctx;
   const b = body as { query?: unknown; limit?: unknown; scope?: unknown };
   if (typeof b.query !== "string" || !b.query.trim()) {
@@ -773,7 +801,7 @@ const searchMemory = agentMemory(async (ctx, memory, capability) => {
   return sendJson(res, 200, { results });
 });
 
-const readOwnNotebook = agentMemory(async (ctx, memory, capability) => {
+const readOwnNotebook = agentMemory("read", async (ctx, memory, capability) => {
   const { res } = ctx;
   const requested = ctx.url.searchParams.get("scope");
   const read = capability.memory?.read ?? [];
@@ -794,7 +822,7 @@ const readOwnNotebook = agentMemory(async (ctx, memory, capability) => {
 });
 
 const writeMemory = (handle: (...args: [...Parameters<AgentMemoryHandler>, write: string]) => Promise<void>) =>
-  agentMemory(async (ctx, memory, capability) => {
+  agentMemory("write", async (ctx, memory, capability) => {
     const requestedScope = (ctx.body as { scope?: unknown } | undefined)?.scope;
     const personaScope: ScopeId | undefined =
       typeof requestedScope === "string" && parseScopeId(requestedScope as ScopeId).kind === "persona"
@@ -826,9 +854,14 @@ const writeMemory = (handle: (...args: [...Parameters<AgentMemoryHandler>, write
     return handle(ctx, memory, capability, write);
   });
 
-const captureFacts = writeMemory(async ({ res, deps, tenant, body }, memory, capability, write) => {
+const writeRoomSources = (ctx: ApiCtx, { sessionId, runId }: CapabilityClaims) =>
+  sessionId && runId ? ctx.deps.sessions.turnRoomSources(tenantOf(ctx), sessionId, runId) : [];
+
+const captureFacts = writeMemory(async (ctx, memory, capability, write) => {
+  const { res, deps, tenant, body } = ctx;
   const facts = parseFacts(body);
   if (typeof facts === "string") return sendJson(res, 400, { error: "bad_request", message: facts });
+  const sources = await writeRoomSources(ctx, capability);
   const { added, outcomes, problems } = await writeFacts(
     memory,
     write,
@@ -839,6 +872,7 @@ const captureFacts = writeMemory(async ({ res, deps, tenant, body }, memory, cap
       ...(capability.audienceScopeId ? { audienceScopeId: capability.audienceScopeId } : {}),
       conversationScopeId: capability.scopeId,
       ...(capability.sessionId ? { sessionId: capability.sessionId } : {}),
+      ...(sources.length ? { sources } : {}),
     },
     capability.runId,
   );
@@ -855,11 +889,15 @@ const captureFacts = writeMemory(async ({ res, deps, tenant, body }, memory, cap
   return sendJson(res, 200, { ok: true, added, scopeId: write, ...(outcomes.length ? { outcomes } : {}) });
 });
 
-const editFacts = writeMemory(async ({ res, deps, tenant, body }, memory, capability, write) => {
+const editFacts = writeMemory(async (ctx, memory, capability, write) => {
+  const { res, deps, tenant, body } = ctx;
   const edits = parseEdits(body);
   if (typeof edits === "string") return sendJson(res, 400, { error: "bad_request", message: edits });
+  const sources = await writeRoomSources(ctx, capability);
   await memory.edit?.(write, edits, turnAuthority(capability.actorId, capability.memory), {
     conversationScopeId: capability.scopeId,
+    ...(capability.sessionId ? { sessionId: capability.sessionId } : {}),
+    ...(sources.length ? { sources } : {}),
   });
   audit(
     { deps, tenant },
@@ -1497,6 +1535,7 @@ export const surfaceRoutes: ReadonlyArray<Route<ApiCtx>> = [
   { method: "GET", path: "/v1/conversations", auth: "either", handle: listAgentConversations },
   { method: "GET", path: "/v1/conversations/:id", auth: "either", handle: getAgentConversation },
   { method: "POST", path: "/v1/conversations/:id", auth: "either", handle: patchAgentConversation },
+  { method: "DELETE", path: "/v1/conversations/:id", auth: "either", handle: deleteAgentConversation },
   { method: "GET", path: "/v1/apis", auth: "either", handle: listAgentApis },
   { method: "GET", path: "/v1/memory/self", auth: "either", handle: readOwnNotebook },
   { method: "POST", path: "/v1/memory/facts", auth: "either", handle: captureFacts },

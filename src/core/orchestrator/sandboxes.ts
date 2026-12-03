@@ -314,9 +314,11 @@ async function openResource(
     key,
     async (slot) => {
       const egressToken = crossScope ? await egressTokenForPolicy(egress) : egressTokenForTurn;
+      const address = connectorEnv.AGENT_API_URL;
+      const env = crossScope ? address && { AGENT_API_URL: address } : connectorEnv;
       const handle = await deps.sandbox.provision(crossScope ? resource.ownerScopeId : writableScopeId, {
         sandboxId: resource.id,
-        ...(!crossScope ? { env: connectorEnv } : {}),
+        ...(env ? { env } : {}),
         egress,
         ...(egressToken ? { egressToken } : {}),
       });
@@ -418,7 +420,7 @@ export function createTurnSandboxes(ctx: TurnSandboxContext) {
     return handle;
   };
   const writableScopeId = resolution.writableScopeId;
-  const { accessResource, jobComputerPlan } = createTurnSandboxAccess({
+  const { accessResource, usableResources, jobComputerPlan } = createTurnSandboxAccess({
     deps,
     actor,
     resolution,
@@ -498,6 +500,7 @@ export function createTurnSandboxes(ctx: TurnSandboxContext) {
     provisionJobComputer,
     provisionJobSandbox,
     accessResource,
+    usableResources,
     provisionResource,
     useSkill: turnSkills.useSkill,
     reclaimBox,

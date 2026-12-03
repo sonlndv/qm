@@ -292,6 +292,7 @@ test("managed groups override Slack membership and historical sessions grant no 
       groupMember: async (_groupId: string, principalId: string) => principalId === "outsider",
       channelPrivacy: async (channelId: string) => channelId !== "public-channel",
       list: async () => [{ principalId: "owner" }, { principalId: "outsider" }],
+      rosterPrincipalIds: async (kind: string) => [kind === "channel" ? "owner" : "outsider"],
       channelMembership: async (channelId: string, principalId: string) =>
         channelId === "private-channel" ? principalId === "owner" : undefined,
       groupMembership: async (groupId: string, principalId: string) =>
@@ -1150,6 +1151,15 @@ test("Project slack-channel routes gate on visibility and workspace use, and syn
   assert.equal(linkedProject.members.find((m) => m.principalId === "member")?.viaChannel, undefined);
   assert.equal(await built.projects.membership(groupRef, "chan-pal"), true);
   assert.ok((await built.app.listSessions({ actorId: "chan-pal" })).some((s) => s.scopeId === scope));
+
+  const rosterReads = t.mock.method(built.directory, "channelMemberIds");
+  await built.app.upsertChannels([channels[1]!], [], Date.now(), undefined, [], true);
+  assert.equal(rosterReads.mock.callCount(), 0);
+  await built.app.upsertChannels([channels[0]!], [], Date.now() + 1, undefined, [], true);
+  assert.deepEqual(
+    rosterReads.mock.calls.map(({ arguments: [id] }) => id),
+    ["C-ENG"],
+  );
 
   await built.app.upsertChannels(channels, [
     { channelId: "C-SECRET", principalId: "member" },

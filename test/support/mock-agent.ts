@@ -589,6 +589,9 @@ export function createMockAgent(): Agent {
           const ran = await turn.tools.execute(command);
           reply = (ran.stdout || ran.stderr).trim();
         }
+      } else if (command0 === "!skills") {
+        usedTool = true;
+        reply = `skills: ${(await turn.tools.listSkills()).skills.map((s) => s.name).join(",")}`;
       } else if (command0.startsWith("!skill ")) {
         const [name, path] = command0.slice(7).trim().split(/\s+/);
         const r = await turn.tools.skill(name!, path ? { path } : undefined);
@@ -645,7 +648,7 @@ export function createMockAgent(): Agent {
         const channel = sp === -1 ? rest : rest.slice(0, sp);
         const msg = sp === -1 ? "" : rest.slice(sp + 1);
         await record({ kind: "ToolCall", tool: "reach", body: { channel, bytes: msg.length } });
-        const r = await turn.tools.reach(msg, { channel });
+        const r = await turn.tools.reach(msg, channel.startsWith("@") ? { recipient: channel.slice(1) } : { channel });
         await record({
           kind: "ToolResult",
           tool: "reach",
