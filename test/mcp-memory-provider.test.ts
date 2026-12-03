@@ -65,7 +65,7 @@ test("MCP provider passes query, actor, and explicit writes through configured t
   ]);
 });
 
-test("MCP recall is locally bounded and times out", async () => {
+test("MCP recall is locally bounded and times out", async (t) => {
   const calls: Array<{ tool: string; args: Record<string, unknown> }> = [];
   const bounded = createMcpMemoryProvider({
     read: { client: client(calls, "abcdefgh"), tool: "read", timeoutMs: 100 },
@@ -80,15 +80,20 @@ test("MCP recall is locally bounded and times out", async () => {
       return new Promise(() => {});
     },
   };
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1_000 });
   const timed = createMcpMemoryProvider({ read: { client: hanging, tool: "read", timeoutMs: 10 } });
-  await assert.rejects(timed.recall("org:acme"), /timed out after 10ms/);
+  const timedOut = assert.rejects(timed.recall("org:acme"), TimeoutError);
+  t.mock.timers.tick(10);
+  await timedOut;
 
   const late: McpClient = {
     ...hanging,
     callTool: () => sleep(300).then(() => ({ content: [{ type: "text", text: "late" }] })),
   };
   const shared = createMcpMemoryProvider({ read: { client: late, tool: "read", timeoutMs: 1_000 } });
-  await assert.rejects(shared.recall("org:acme", { startedAt: Date.now() - 900 }), TimeoutError);
+  const sharedTimeout = assert.rejects(shared.recall("org:acme", { startedAt: Date.now() - 900 }), TimeoutError);
+  t.mock.timers.tick(100);
+  await sharedTimeout;
 });
 
 test(
@@ -513,7 +518,8 @@ test("a split write is pending when any of its batches is, with its last batch's
   );
 });
 
-test("a split write sends no batch once its deadline has passed", async () => {
+test("a split write sends no batch once its deadline has passed", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000 });
   let calls = 0;
   const blocking: McpClient = {
     async listTools() {
@@ -521,8 +527,7 @@ test("a split write sends no batch once its deadline has passed", async () => {
     },
     callTool() {
       calls++;
-      const until = Date.now() + 70;
-      while (Date.now() < until);
+      t.mock.timers.tick(70);
       return Promise.resolve({ content: [], structuredContent: { status: "committed" } });
     },
   };
@@ -532,7 +537,7 @@ test("a split write sends no batch once its deadline has passed", async () => {
   });
   await assert.rejects(
     memory.capture("org:acme", facts(60), 10, { actorId: "u1", context: "conversation" }, { mode: "automatic" }),
-    /timed out after 100ms/,
+    TimeoutError,
   );
   assert.equal(calls, 2);
 });
